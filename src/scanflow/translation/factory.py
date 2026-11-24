@@ -10,7 +10,12 @@ def _resolve(import_path: str) -> object:
     module_name, separator, attribute = import_path.rpartition(".")
     if not separator:
         raise TranslationError(f"invalid provider path: {import_path!r}")
-    module = importlib.import_module(module_name)
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as exc:
+        raise TranslationError(
+            f"cannot import provider module: {module_name!r}"
+        ) from exc
     try:
         return getattr(module, attribute)
     except AttributeError as exc:
@@ -25,8 +30,12 @@ def load_translator(config: Config) -> Translator:
 
     try:
         instance = provider(config)
-    except TypeError:
-        instance = provider()
+    except TranslationError:
+        raise
+    except Exception as exc:
+        raise TranslationError(
+            f"cannot create provider: {config.translator_provider!r}"
+        ) from exc
 
     if not isinstance(instance, Translator):
         raise TranslationError(

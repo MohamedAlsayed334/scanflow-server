@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from scanflow.app import create_app
@@ -57,3 +58,34 @@ def test_health_uses_custom_provider_readiness() -> None:
 
     assert response.status_code == 200
     assert response.json()["provider"] == "configured"
+
+
+def test_health_reports_503_for_unloadable_provider() -> None:
+    config = make_config(translator_provider="no_such_module.Provider")
+    client = TestClient(create_app(config))
+
+    response = client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["provider"] == "unconfigured"
+
+
+def test_health_reports_503_when_readiness_check_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenProvider:
+        def __init__(self, config) -> None:
+            pass
+
+        def is_configured(self) -> bool:
+            raise RuntimeError("readiness check failed")
+
+    monkeypatch.setattr(
+        "scanflow.translation.factory._resolve", lambda path: BrokenProvider
+    )
+    client = TestClient(create_app(make_config()))
+
+    response = client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["provider"] == "unconfigured"

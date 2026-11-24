@@ -121,6 +121,36 @@ def test_provider_raised_error_propagates(monkeypatch: pytest.MonkeyPatch) -> No
         translator.translate(["hi"], source_lang="en", target_lang="ar")
 
 
+def test_unloadable_provider_raises_translation_error() -> None:
+    config = make_config(translator_provider="no_such_module.Provider")
+
+    with pytest.raises(TranslationError, match="cannot import provider module"):
+        load_translator(config)
+
+
+def test_constructor_error_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenProvider:
+        def __init__(self, config: Config) -> None:
+            raise TypeError("broken inside constructor")
+
+        def translate(self, texts, **kwargs):
+            return list(texts)
+
+        def is_configured(self) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        "scanflow.translation.factory._resolve", lambda path: BrokenProvider
+    )
+
+    with pytest.raises(TranslationError, match="cannot create provider") as excinfo:
+        load_translator(make_config())
+
+    assert isinstance(excinfo.value.__cause__, TypeError)
+
+
 def test_default_provider_implements_protocol() -> None:
     translator = load_translator(make_config())
     assert isinstance(translator, Translator)

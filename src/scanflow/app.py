@@ -1,24 +1,32 @@
 from __future__ import annotations
 
+from contextlib import suppress
+
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from .config import Config
-from .translation import TranslationError, load_translator
+from .translation import load_translator
 
 
 def _provider_is_configured(config: Config) -> bool:
-    """Ask the configured provider whether it can translate."""
+    """Ask the configured provider whether it can translate.
+
+    A health probe must report unconfigured (503), never a 500 stack trace,
+    so any provider load, readiness or cleanup failure counts as not ready.
+    """
+    translator = None
     try:
         translator = load_translator(config)
-    except TranslationError:
-        return False
-    try:
         return translator.is_configured()
+    except Exception:
+        return False
     finally:
-        close = getattr(translator, "close", None)
-        if callable(close):
-            close()
+        if translator is not None:
+            with suppress(Exception):
+                close = getattr(translator, "close", None)
+                if callable(close):
+                    close()
 
 
 def create_app(config: Config | None = None) -> FastAPI:
