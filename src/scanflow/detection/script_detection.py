@@ -164,6 +164,17 @@ class ScriptDetector:
     def __init__(self, session=None, labels: list[str] | None = None):
         self.session = session
         self.labels = labels
+        self._owns_session = session is None
+
+    def close(self) -> None:
+        """Release an OSD LSTM session this detector created for one request."""
+        if not self._owns_session:
+            return
+        session, self.session = self.session, None
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
 
     def initialize(self) -> None:
         if self.session is not None:

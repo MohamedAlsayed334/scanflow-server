@@ -52,6 +52,14 @@ class MangaOCRMobileONNXEngine(OCREngine):
         if self.model is None:
             self.model = MangaOCRMobileONNX()
 
+    def close(self) -> None:
+        """Release the MangaOCR ONNX model after OCR."""
+        model, self.model = self.model, None
+        if model is not None:
+            close = getattr(model, "close", None)
+            if callable(close):
+                close()
+
     def process_image(self, img: np.ndarray, blk_list: list[TextBlock]) -> list[TextBlock]:
         crops: list[np.ndarray] = []
         crop_indices: list[int] = []
@@ -119,6 +127,16 @@ class MangaOCRMobileONNX:
     def _load_vocab(self, vocab_file: str) -> list[str]:
         with open(vocab_file, "r", encoding="utf-8") as handle:
             return handle.read().splitlines()
+
+    def close(self) -> None:
+        """Release the encoder and decoder ONNX sessions."""
+        for attribute in ("encoder", "decoder_init", "decoder_step"):
+            session = getattr(self, attribute, None)
+            setattr(self, attribute, None)
+            if session is not None:
+                close = getattr(session, "close", None)
+                if callable(close):
+                    close()
 
     def process_batch(self, imgs: list[np.ndarray]) -> list[str]:
         texts: list[str] = []

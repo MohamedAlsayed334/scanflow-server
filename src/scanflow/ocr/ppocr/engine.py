@@ -109,6 +109,16 @@ class PPOCRv5Engine(OCREngine):
 			else:
 				raise RuntimeError('Recognition dictionary not found')
 
+	def close(self) -> None:
+		"""Release the detection and recognition ONNX sessions after OCR."""
+		for attribute in ("det_sess", "rec_sess"):
+			session = getattr(self, attribute, None)
+			setattr(self, attribute, None)
+			if session is not None:
+				close = getattr(session, "close", None)
+				if callable(close):
+					close()
+
 	def _det_infer(self, img: np.ndarray) -> Tuple[np.ndarray, List[float]]:
 		self._ensure_det_session()
 		assert self.det_sess is not None
