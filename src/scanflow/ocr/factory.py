@@ -32,6 +32,16 @@ class OCRFactory:
         return engine
 
     @classmethod
+    def release_all(cls) -> None:
+        """Close cached OCR ONNX engines after a request so no model stays resident."""
+        engines = list(cls._engines.values())
+        cls._engines.clear()
+        for engine in engines:
+            close = getattr(engine, "close", None)
+            if callable(close):
+                close()
+
+    @classmethod
     def _resolve_backend(cls, backend: str | None = None) -> str:
         # Cloud and third-party OCR engines are not part of the server.
         return cls._DEFAULT_BACKEND

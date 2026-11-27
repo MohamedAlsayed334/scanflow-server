@@ -58,6 +58,14 @@ class RTDetrV2ONNXDetection(DetectionEngine):
         providers = get_providers(self.device)
         self.session = make_session(file_path, sess_options=_make_rtdetr_session_options(), providers=providers)
 
+    def close(self) -> None:
+        """Release the ONNX session once the Page request has finished."""
+        session, self.session = self.session, None
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
+
     def detect(self, image: np.ndarray) -> list[TextBlock]:
         if self.session is None:
             self.initialize()
