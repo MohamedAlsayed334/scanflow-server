@@ -167,3 +167,75 @@ def test_custom_provider_loaded_by_import_path(monkeypatch: pytest.MonkeyPatch) 
     assert translator.translate(
         ["hi"], source_lang="en", target_lang="ar"
     ) == ["[ar] hi"]
+
+
+def test_openai_adapter_requires_an_api_key() -> None:
+    with pytest.raises(TranslationError, match="OPENAI_API_KEY is not configured"):
+        OpenAICompatibleTranslator(make_config(openai_api_key=None))
+
+
+def test_openai_adapter_makes_no_request_for_an_empty_text_list() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("an empty translation must not call the provider")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="https://example.test/v1"
+    )
+    translator = OpenAICompatibleTranslator(make_config(), client=client)
+
+    assert translator.translate(
+        [], source_lang="en", target_lang="ar", extra_context="ignored"
+    ) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['["one", 7]', '"not a JSON array"'],
+)
+def test_openai_adapter_rejects_unusable_translation_content(content: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": content}}]},
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="https://example.test/v1"
+    )
+    translator = OpenAICompatibleTranslator(make_config(), client=client)
+
+    with pytest.raises(TranslationError):
+        translator.translate(["one", "two"], source_lang=None, target_lang="en")
+
+
+def test_openai_adapter_readiness_does_not_contact_the_provider() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("readiness must not contact the provider")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="https://example.test/v1"
+    )
+    translator = OpenAICompatibleTranslator(make_config(), client=client)
+
+    assert translator.is_configured() is True
+
+
+def test_stub_provider_is_a_configured_deterministic_translator() -> None:
+    translator = StubTranslator()
+
+    assert isinstance(translator, Translator)
+    assert translator.is_configured() is True
+    assert translator.translate(
+        ["hello", "world"],
+        source_lang="ja",
+        target_lang="ar",
+        extra_context="never rendered",
+    ) == ["[ar] hello", "[ar] world"]
+
+
+def test_translator_protocol_requires_both_methods() -> None:
+    class MissingReadiness:
+        def translate(self, texts, *, source_lang, target_lang, extra_context=None):
+            return list(texts)
+
+    assert not isinstance(MissingReadiness(), Translator)
