@@ -95,6 +95,22 @@ def normalize_script(script: str) -> str:
             return base
 
 
+# Service-level Script -> Source language mapping. Unlike the upstream OCR
+# buckets above, unsupported scripts have no Source language here.
+SOURCE_LANG_BY_SCRIPT = {
+    "Latin": "en",
+    "Han": "zh",
+    "HanS": "zh",
+    "HanT": "zh",
+    "Japanese": "ja",
+}
+
+
+def source_lang_for_script(script: str) -> str:
+    """Resolve an OSD Script label to a Source language, or "" if unsupported."""
+    return SOURCE_LANG_BY_SCRIPT.get(normalize_script(script), "")
+
+
 def get_ocr_bucket_for_script(script: str) -> str:
     """Resolve a detected OSD script label to an OCR engine bucket, defaulting to Chinese OCR."""
     return SCRIPT_TO_OCR_BUCKET.get(normalize_script(script), "chinese")

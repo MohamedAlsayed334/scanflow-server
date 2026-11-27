@@ -46,9 +46,10 @@ def call_inpaint_image(inpainting_handler, image: np.ndarray, mask: np.ndarray, 
 class InpaintingHandler:
     """Handles image inpainting without any GUI state."""
 
-    def __init__(self, config: Config | dict | None = None):
+    def __init__(self, config: Config | dict | None = None, *, session_factory=None):
         self.config = config or Config()
         self.inpainter_cache = None
+        self.session_factory = session_factory
 
     def _resolve_config(self, config: Config | dict | None = None) -> Config:
         if config is None:
@@ -67,9 +68,18 @@ class InpaintingHandler:
         if self.inpainter_cache is None:
             logger.info("pre-inpaint: initializing LaMa on CPU")
             t0 = time.time()
-            self.inpainter_cache = LaMa("cpu")
+            self.inpainter_cache = LaMa("cpu", session_factory=self.session_factory)
             logger.info("pre-inpaint: inpainter initialized in %.2fs", time.time() - t0)
         return self.inpainter_cache
+
+    def release(self):
+        """Close the LaMa session and drop the cached inpainter."""
+        inpainter = self.inpainter_cache
+        self.inpainter_cache = None
+        if inpainter is not None:
+            close = getattr(inpainter, "close", None)
+            if callable(close):
+                close()
 
     def manual_inpaint(self, image: np.ndarray, mask: np.ndarray, blk_list: list | None = None):
         """Inpaint an RGB image with an explicit mask and return an RGB image."""
