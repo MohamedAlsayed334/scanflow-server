@@ -64,6 +64,10 @@ class ImageSaveRenderer:
             text_item.setRotation(text_props.rotation)
             text_item.setScale(text_props.scale)
             text_item.set_vertical(bool(text_props.vertical))
+            if text_props.vertical and text_item.layout is not None:
+                item_width = text_props.width or text_item.boundingRect().width()
+                item_height = text_props.height or text_item.boundingRect().height()
+                text_item.layout.set_max_size(item_width, item_height)
             text_item.set_color(text_props.text_color)
             text_item.selection_outlines = text_props.selection_outlines.copy()
             text_item.update()
@@ -133,9 +137,11 @@ class ImageSaveRenderer:
                 f"Byte count mismatch: got {byte_count} but expected {expected_size}"
             )
 
-        ptr = qimage.bits()
-        arr = np.array(ptr).reshape((height, bytes_per_line))
-        arr = arr[:, : width * 3]
+        # Copy the bytes while the QImage is alive; a plain numpy view would
+        # outlive the image's backing buffer once this method returns.
+        ptr = qimage.constBits()
+        arr = np.frombuffer(ptr, dtype=np.uint8).copy()
+        arr = arr.reshape((height, bytes_per_line))[:, : width * 3]
         return arr.reshape((height, width, 3))
 
     def save_image(self, output_path: str) -> None:
