@@ -125,6 +125,9 @@ def test_prepare_page_builds_text_blocks_with_bubble_and_free_classes() -> None:
             ink_boxes=((60, 80, 220, 140), (320, 80, 520, 140)),
         ),
         detector=detector,
+        script_detector=ScriptDetector(
+            session=StubOsdSession(label_index=3), labels=OSD_LABELS
+        ),
     )
 
     assert len(result.text_blocks) == 2
@@ -143,7 +146,13 @@ def test_rtdetr_runs_at_640px_with_0_3_confidence() -> None:
     session = RecordingDetrSession()
     detector = TextBlockDetector(engine=RTDetrV2ONNXDetection(session=session))
 
-    prepare_page(encode_page(640, 480), detector=detector)
+    prepare_page(
+        encode_page(640, 480),
+        detector=detector,
+        script_detector=ScriptDetector(
+            session=StubOsdSession(label_index=3), labels=OSD_LABELS
+        ),
+    )
 
     feed = session.feeds[0]
     assert feed["images"].shape == (1, 3, 640, 640)

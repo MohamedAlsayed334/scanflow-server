@@ -220,6 +220,76 @@ def test_long_translation_wraps_and_shrinks_to_fit(qt_app) -> None:
     assert changed.any()
 
 
+def test_single_character_translations_are_not_counted_as_rendered(qt_app) -> None:
+    from scanflow.rendering.compositor import render_translation
+
+    page = np.full((80, 200, 3), 255, dtype=np.uint8)
+    blocks = [
+        _block(xyxy=(10, 10, 60, 60), translation="?"),
+        _block(xyxy=(100, 10, 180, 60), translation="Hello"),
+    ]
+
+    result = render_translation(page, blocks, target_lang="en")
+
+    assert result.text_block_count == 1
+    assert [layout.text for layout in result.text_blocks] == ["Hello"]
+
+
+def test_render_translation_does_not_mutate_the_callers_text_blocks(qt_app) -> None:
+    from scanflow.rendering.compositor import (
+        _force_zh_layout_for_tests,
+        render_translation,
+    )
+
+    page = np.full((140, 220, 3), 255, dtype=np.uint8)
+    block = _block(
+        xyxy=(20, 20, 180, 100),
+        translation="漢字",
+        text_class="text_bubble",
+        bubble_bbox=np.array([20, 20, 180, 100]),
+        direction="vertical",
+        source_lang="zh",
+    )
+    original_xyxy = block.xyxy.copy()
+
+    with _force_zh_layout_for_tests():
+        result = render_translation(page, [block], target_lang="en")
+
+    np.testing.assert_array_equal(block.xyxy, original_xyxy)
+    assert result.text_block_count == 1
+
+
+def test_text_block_partly_outside_the_page_is_clamped_before_rendering(qt_app) -> None:
+    from scanflow.rendering.compositor import render_translation
+
+    page = np.full((60, 80, 3), 255, dtype=np.uint8)
+    block = _block(xyxy=(-20, -10, 100, 50), translation="Hello")
+
+    result = render_translation(page, [block], target_lang="en")
+
+    x1, y1, x2, y2 = result.text_blocks[0].xyxy
+    assert 0 <= x1 < x2 <= 80
+    assert 0 <= y1 < y2 <= 60
+    assert result.text_block_count == 1
+
+
+def test_block_font_color_overrides_the_default_text_color(qt_app) -> None:
+    from scanflow.rendering.compositor import render_translation
+
+    page = np.full((80, 180, 3), 255, dtype=np.uint8)
+    block = _block(
+        xyxy=(10, 10, 170, 70), translation="AB", font_color=(255, 0, 0)
+    )
+
+    result = render_translation(
+        page, [block], target_lang="en", outline_color=None
+    )
+    painted = np.asarray(Image.open(io.BytesIO(result.png_bytes)))
+    is_red = (painted[:, :, 0] > 180) & (painted[:, :, 1] < 80) & (painted[:, :, 2] < 80)
+
+    assert is_red.any()
+
+
 def _block(
     xyxy=(20, 20, 180, 80),
     translation="hello",
