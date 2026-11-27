@@ -13,6 +13,8 @@ from .schema import Config
 
 logger = logging.getLogger(__name__)
 
+MODEL_FILENAME = "lama-manga-dynamic.onnx"
+
 
 class LaMa(InpaintModel):
     """LaMa manga inpainting via the dynamic ONNX runtime model."""
@@ -21,12 +23,30 @@ class LaMa(InpaintModel):
     pad_mod = 8
     preferred_backend = "onnx"
 
-    def init_model(self, device, **kwargs):
+    def init_model(self, device, *, session=None, session_factory=None, **kwargs):
         self.backend = "onnx"
+        if session is not None:
+            self.session = session
+            return
+
+        # The server runs on CPU only, regardless of the requested device.
+        providers = get_providers("cpu")
+        if session_factory is not None:
+            self.session = session_factory(MODEL_FILENAME, providers=providers)
+            return
+
         ModelDownloader.get(ModelID.LAMA_ONNX)
         onnx_path = ModelDownloader.primary_path(ModelID.LAMA_ONNX)
-        providers = get_providers(device)
         self.session = make_session(onnx_path, providers=providers)
+
+    def close(self):
+        """Release the ONNX session so no model stays resident after a stage."""
+        session = getattr(self, "session", None)
+        self.session = None
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
 
     @staticmethod
     def is_downloaded() -> bool:
