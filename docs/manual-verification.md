@@ -20,7 +20,7 @@ or API keys.
     `ocr/ppocr-v6-onnx/PP-OCRv6_small_rec.onnx` + `PP-OCRv6_small_rec.txt`)
   - `ocr/manga-ocr-mobile-onnx/{encoder,decoder_init,decoder_step}.onnx`, `vocab.txt`
   - `inpainting/lama-manga-dynamic.onnx` (LaMa)
-- Sample Pages (one each): English speech bubbles, Chinese captions, Japanese vertical text,
+- Sample Pages (one each): English Bubbles, Chinese Free text, Japanese vertical text,
   Japanese large free text, a mixed-script Page, and a Page with no text.
 - Offline provider for the check: `TRANSLATOR_PROVIDER=scanflow.translation.stub.StubTranslator`
   with no `OPENAI_API_KEY`. Do not use a real key for weight verification.
@@ -38,14 +38,14 @@ Record expected vs. observed for every row; a failed row blocks the release unti
 | # | Stage | Input | Expected observation | Observed / pass |
 |---|---|---|---|---|
 | 1 | Preflight | `GET /health` | `200`, `models: not_loaded`, `provider: configured`; no weights loaded at startup | |
-| 2 | RT-DETR | English bubble Page | Bubbles and text regions found; `X-Text-Block-Count` equals the number of bubbles with readable text; no low-confidence boxes (below 0.3) drawn | |
-| 3 | RT-DETR | Chinese caption Page | Free text detected without a Bubble; translated text lands inside the original caption area | |
+| 2 | RT-DETR | English Bubble Page | Bubbles and Text blocks found; `X-Text-Block-Count` equals the number of Text blocks with readable text; no low-confidence Text blocks (below 0.3) drawn | |
+| 3 | RT-DETR | Chinese Free text Page | Free text detected without a Bubble; translated text lands inside the original Free text area | |
 | 4 | OSD | Same page with `source_lang` omitted | `X-Detected-Source-Lang` is `en` for Latin, `zh` for Han, `ja` for Japanese_vert | |
 | 5 | OSD | Same Japanese page with `source_lang=en` | Header reports `en`; OSD is bypassed, so a deliberately Latin-dominant page does not flip the header | |
 | 6 | PPOCR-en | English Page | Latin text recognized; recognition confidence appears in debug logs and never triggers a retry | |
 | 7 | PPOCR-zh | Chinese Page | Han text recognized with the PP-OCRv6 small recognition model; no spaces inserted between Han characters | |
 | 8 | PPOCR-ja | Japanese Free text taller than 30% or wider than 50% of the Page | Routed to PPOCR-ja (recognition model logged/observed as `ja`), not MangaOCR | |
-| 9 | MangaOCR | Ordinary Japanese text blocks | Recognized with the mobile ONNX model; no confidence score is emitted and no other engine is tried | |
+| 9 | MangaOCR | Ordinary Japanese Text blocks | Recognized with the mobile ONNX model; no confidence score is emitted and no other engine is tried | |
 | 10 | MangaOCR | Unavailable MangaOCR weights | Japanese Text blocks stay empty; the request still returns a Page with other text translated, with no cross-engine fallback | |
 | 11 | LaMa | All pages above | Original glyphs are gone from the returned PNG; bubble interiors keep their original colour; translated text is drawn in the cleared area | |
 | 12 | LaMa | Large Page with sparse text | CPU memory returns to its prior level after the response (ONNX sessions released); no weights remain loaded | |

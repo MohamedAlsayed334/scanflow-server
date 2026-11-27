@@ -10,13 +10,13 @@ from PIL import Image, UnidentifiedImageError
 
 from ..detection.processor import TextBlockDetector
 from ..detection.script_detection import ScriptDetector
+from ..languages import SUPPORTED_SOURCE_LANGS
 from ..utils.language_utils import source_lang_for_script
 from ..utils.textblock import TextBlock
 
 MAX_PAGE_LONG_SIDE = 1600
 MAX_PAGE_BYTES = 20 * 1024 * 1024
 SUPPORTED_PAGE_FORMATS = frozenset({"PNG", "JPEG", "WEBP"})
-SUPPORTED_SOURCE_LANGS = frozenset({"en", "zh", "ja"})
 
 
 class InvalidPageError(ValueError):
@@ -27,7 +27,7 @@ class InvalidPageError(ValueError):
 class PreparedPage:
     """A resized Page with its detected Text blocks and resolved Source language."""
 
-    image: np.ndarray
+    page: np.ndarray
     text_blocks: list[TextBlock]
     source_lang: str
 
@@ -72,7 +72,7 @@ def _block_area(block: TextBlock) -> float:
 
 
 def _detect_source_lang(
-    image: np.ndarray,
+    page: np.ndarray,
     text_blocks: list[TextBlock],
     script_detector: ScriptDetector,
 ) -> str:
@@ -80,7 +80,7 @@ def _detect_source_lang(
     area_by_lang: dict[str, float] = {}
     for block in text_blocks:
         try:
-            block.script = script_detector.detect_block_script(image, block)
+            block.script = script_detector.detect_block_script(page, block)
         except Exception:
             block.script = ""
         lang = source_lang_for_script(block.script)
@@ -102,15 +102,15 @@ def prepare_page(
     if source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS:
         raise InvalidPageError(f"Unsupported Source language: {source_lang}")
 
-    image = decode_page(data, max_upload_bytes)
+    page = decode_page(data, max_upload_bytes)
     detector = detector or TextBlockDetector(session=detector_session)
-    text_blocks = detector.detect(image)
+    text_blocks = detector.detect(page)
 
     if source_lang:
         resolved_source_lang = source_lang
     elif text_blocks:
         resolved_source_lang = _detect_source_lang(
-            image, text_blocks, script_detector or ScriptDetector()
+            page, text_blocks, script_detector or ScriptDetector()
         )
     else:
         resolved_source_lang = ""
@@ -119,7 +119,7 @@ def prepare_page(
         block.source_lang = resolved_source_lang
 
     return PreparedPage(
-        image=image,
+        page=page,
         text_blocks=text_blocks,
         source_lang=resolved_source_lang,
     )

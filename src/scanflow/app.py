@@ -12,9 +12,8 @@ from .detection.page_detection import (
     SUPPORTED_PAGE_FORMATS,
     InvalidPageError,
 )
+from .languages import SUPPORTED_SOURCE_LANGS, SUPPORTED_TARGET_LANGS
 from .pipeline.translation_pipeline import (
-    SUPPORTED_SOURCE_LANGS,
-    SUPPORTED_TARGET_LANGS,
     TranslationPipeline,
     TranslationPipelineError,
     TranslationRequest,
@@ -61,10 +60,10 @@ def create_app(
 ) -> FastAPI:
     """Build the FastAPI application and its Page translation endpoint."""
     settings = config or Config.from_env()
-    engine = pipeline or TranslationPipeline(settings)
+    active_pipeline = pipeline or TranslationPipeline(settings)
     app = FastAPI(title="scanflow-server", version="0.1.0")
     app.state.config = settings
-    app.state.pipeline = engine
+    app.state.pipeline = active_pipeline
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -96,7 +95,7 @@ def create_app(
         if not _valid_page_upload(page_bytes, settings.max_upload_bytes):
             raise HTTPException(status_code=400, detail="invalid Page upload")
         try:
-            result = engine.translate(
+            result = active_pipeline.translate(
                 TranslationRequest(
                     page_bytes=page_bytes,
                     target_lang=target_lang,

@@ -5,6 +5,8 @@ Every model-bearing stage is stubbed: no weights, network or fonts are used.
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from io import BytesIO
@@ -79,9 +81,11 @@ class StubStages:
         png_bytes: bytes = PNG_BYTES,
         translate_error: Exception | None = None,
         on_prepare: Callable[[], None] | None = None,
+        cleanup_done: threading.Event | None = None,
     ) -> None:
         self.translate_error = translate_error
         self.on_prepare = on_prepare
+        self.cleanup_done = cleanup_done
         self.blocks = blocks if blocks is not None else [make_block(0), make_block(1)]
         self.source_lang = source_lang
         self.texts = texts
@@ -89,9 +93,13 @@ class StubStages:
         self.rendered_count = rendered_count
         self.png_bytes = png_bytes
         self.calls: list[str] = []
+        self.releases: list[str] = []
         self.translate_calls: list[dict[str, object]] = []
         self.render_blocks: list[TextBlock] = []
         self.cleanup_calls = 0
+
+    def _release(self, name: str) -> None:
+        self.releases.append(name)
 
     def as_pipeline_stages(self) -> PipelineStages:
         return PipelineStages(
@@ -100,6 +108,10 @@ class StubStages:
             translate=self.translate,
             erase=self.erase,
             render=self.render,
+            release_detection=lambda: self._release("detection"),
+            release_ocr=lambda: self._release("ocr"),
+            release_inpainter=lambda: self._release("inpainter"),
+            release_renderer=lambda: self._release("renderer"),
             cleanup=self.cleanup,
         )
 
@@ -109,14 +121,14 @@ class StubStages:
         if self.on_prepare is not None:
             self.on_prepare()
         return PreparedPage(
-            image=make_page(),
+            page=make_page(),
             text_blocks=self.blocks,
             source_lang=self.source_lang,
         )
 
-    def recognize(self, image: np.ndarray, text_blocks: list[TextBlock], *, source_lang: str | None) -> list[TextBlock]:
+    def recognize(self, page: np.ndarray, text_blocks: list[TextBlock], *, source_lang: str | None) -> list[TextBlock]:
         self.calls.append("ocr")
-        assert image.shape == (200, 320, 3)
+        assert page.shape == (200, 320, 3)
         for block, text in zip(text_blocks, self.texts):
             block.text = text
         return text_blocks
@@ -144,11 +156,11 @@ class StubStages:
             return self.translations
         return [f"Translated: {text}" for text in texts]
 
-    def erase(self, image: np.ndarray, text_blocks: list[TextBlock]) -> np.ndarray:
+    def erase(self, page: np.ndarray, text_blocks: list[TextBlock]) -> np.ndarray:
         self.calls.append("erase")
-        return image
+        return page
 
-    def render(self, image: np.ndarray, text_blocks: list[TextBlock], *, target_lang: str) -> object:
+    def render(self, page: np.ndarray, text_blocks: list[TextBlock], *, target_lang: str) -> object:
         self.calls.append("render")
         self.render_blocks = list(text_blocks)
         count = self.rendered_count
@@ -158,14 +170,13 @@ class StubStages:
 
     def cleanup(self) -> None:
         self.cleanup_calls += 1
+        if self.cleanup_done is not None:
+            self.cleanup_done.set()
 
 
-def make_client(stages: StubStages, config: Config | None = None, *, clock=None) -> TestClient:
+def make_client(stages: StubStages, config: Config | None = None) -> TestClient:
     settings = config or make_config()
-    options = {} if clock is None else {"clock": clock}
-    pipeline = TranslationPipeline(
-        settings, stages=stages.as_pipeline_stages(), **options
-    )
+    pipeline = TranslationPipeline(settings, stages=stages.as_pipeline_stages())
     return TestClient(create_app(settings, pipeline=pipeline))
 
 
@@ -201,6 +212,7 @@ def test_translate_image_returns_png_with_detected_language_and_rendered_block_c
     assert response.headers["X-Detected-Source-Lang"] == "ja"
     assert response.headers["X-Text-Block-Count"] == "2"
     assert stages.calls == ["prepare", "ocr", "translate", "erase", "render"]
+    assert stages.releases == ["detection", "ocr", "inpainter", "renderer"]
     assert stages.translate_calls[0]["extra_context"] == "a fantasy comic"
     assert stages.translate_calls[0]["target_lang"] == "ar"
     assert stages.cleanup_calls == 1
@@ -320,16 +332,53 @@ def test_translate_image_returns_504_when_translation_count_is_wrong() -> None:
     assert stages.cleanup_calls == 1
 
 
-def test_translate_image_returns_504_when_wall_clock_budget_expires() -> None:
-    now = {"value": 0.0}
-    stages = StubStages(on_prepare=lambda: now.update(value=6.0))
+def test_slow_blocking_stage_is_cut_off_by_the_hard_wall_clock() -> None:
+    """A blocking stage cannot overrun the request budget, even with a fake clock removed."""
+    release_prepare = threading.Event()
+    cleanup_done = threading.Event()
+    stages = StubStages(
+        on_prepare=lambda: release_prepare.wait(5),
+        cleanup_done=cleanup_done,
+    )
+    client = make_client(stages, make_config(request_timeout_seconds=0.05))
 
-    response = post_page(make_client(stages, clock=lambda: now["value"]))
+    started = time.monotonic()
+    response = post_page(client)
+    elapsed = time.monotonic() - started
 
     assert response.status_code == 504
+    assert elapsed < 1.0, "the response must arrive near the configured timeout"
     assert response.content != PNG_BYTES
     assert stages.calls == ["prepare"]
+
+    # Let the abandoned worker return, then prove it runs no further stages.
+    release_prepare.set()
+    assert cleanup_done.wait(2)
+    assert stages.calls == ["prepare"]
     assert stages.cleanup_calls == 1
+
+
+def test_stage_release_hooks_are_tolerant_of_a_failing_stub_hook() -> None:
+    stages = StubStages()
+
+    def broken_release() -> None:
+        raise RuntimeError("stub release hook failure")
+
+    pipeline_stages = replace(
+        stages.as_pipeline_stages(), release_ocr=broken_release
+    )
+    config = make_config()
+    client = TestClient(
+        create_app(
+            config,
+            pipeline=TranslationPipeline(config, stages=pipeline_stages),
+        )
+    )
+
+    response = post_page(client)
+
+    assert response.status_code == 200
+    assert stages.releases == ["detection", "inpainter", "renderer"]
 
 
 def test_default_cleanup_unloads_cached_detection_and_ocr_engines(
@@ -369,6 +418,73 @@ def test_default_cleanup_unloads_cached_detection_and_ocr_engines(
     assert closed == ["detection", "ocr"]
     assert not DetectionEngineFactory._engines
     assert not OCRFactory._engines
+
+
+def test_default_hooks_leave_no_model_resident_between_stages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Detection and OCR caches must be empty before the next stage starts."""
+    closed: list[str] = []
+
+    class FakeEngine:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def close(self) -> None:
+            closed.append(self.label)
+
+    monkeypatch.setattr(
+        DetectionEngineFactory, "_engines", {"fake": FakeEngine("detection")}
+    )
+    monkeypatch.setattr(OCRFactory, "_engines", {"fake": FakeEngine("ocr")})
+
+    snapshots: list[tuple[str, bool, bool]] = []
+
+    def snapshot(label: str) -> None:
+        snapshots.append(
+            (
+                label,
+                bool(DetectionEngineFactory._engines),
+                bool(OCRFactory._engines),
+            )
+        )
+
+    class ObservedStages(StubStages):
+        def recognize(self, page, text_blocks, *, source_lang):
+            snapshot("before_ocr")
+            return super().recognize(page, text_blocks, source_lang=source_lang)
+
+        def erase(self, page, text_blocks):
+            snapshot("before_erase")
+            return super().erase(page, text_blocks)
+
+        def render(self, page, text_blocks, *, target_lang):
+            snapshot("before_render")
+            return super().render(page, text_blocks, target_lang=target_lang)
+
+    config = make_config()
+    stub = ObservedStages()
+    stages = replace(
+        PipelineStages.for_config(config),
+        prepare_page=stub.prepare_page,
+        recognize=stub.recognize,
+        translate=stub.translate,
+        erase=stub.erase,
+        render=stub.render,
+    )
+    client = TestClient(
+        create_app(config, pipeline=TranslationPipeline(config, stages=stages))
+    )
+
+    response = post_page(client)
+
+    assert response.status_code == 200
+    assert snapshots == [
+        ("before_ocr", False, True),
+        ("before_erase", False, False),
+        ("before_render", False, False),
+    ]
+    assert closed == ["detection", "ocr"]
 
 
 def test_translation_provider_is_closed_after_the_request(
