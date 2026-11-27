@@ -52,6 +52,9 @@ class OCRFactory:
         make_cyrillic = lambda: cls._create_ppocr("ru", effective_backend)
         make_latin = lambda: cls._create_ppocr("latin", effective_backend)
         make_english = lambda: cls._create_ppocr("en", effective_backend)
+        # PPOCR-ja is used only for large Japanese Free text; ordinary Japanese
+        # Text blocks go through MangaOCR mobile ONNX.
+        make_ppocr_ja = lambda: cls._create_ppocr("ja", effective_backend)
 
         # Script buckets (also used directly when the source language is Auto).
         script_factories = {
@@ -81,6 +84,9 @@ class OCRFactory:
                 for lang, bucket in language_to_bucket.items()
             },
             "English": make_english,
+            "en": make_english,
+            "zh": make_chinese,
+            "ja": make_ppocr_ja,
         }
 
         factory = language_factories.get(source_lang_english)
