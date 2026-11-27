@@ -23,13 +23,13 @@ from .render import (
 from .save_renderer import ImageSaveRenderer
 from .text.text_item_properties import TextItemProperties
 from .text_item import OutlineInfo, OutlineType
+from scanflow.languages import SUPPORTED_TARGET_LANGS
 from scanflow.utils.language_utils import get_language_code
 
 if TYPE_CHECKING:
     from scanflow.utils.textblock import TextBlock
 
 
-_PUBLIC_TARGET_LANGS = frozenset({"en", "ar"})
 _LAYOUT_TARGET_NAMES = {"en": "English", "ar": "Arabic", "zh": "Chinese"}
 _PREFERRED_FONTS = {
     "ar": ("Noto Naskh Arabic",),
@@ -133,17 +133,6 @@ def _font_family_for_target(layout_code: str, requested: str) -> str:
     return ""
 
 
-def _alignment_flag(value) -> Qt.AlignmentFlag:
-    if isinstance(value, Qt.AlignmentFlag):
-        return value
-    label = str(value or "").lower()
-    if "right" in label:
-        return Qt.AlignmentFlag.AlignRight
-    if "left" in label:
-        return Qt.AlignmentFlag.AlignLeft
-    return Qt.AlignmentFlag.AlignCenter
-
-
 def _clamp_xyxy(xyxy, page: np.ndarray) -> tuple[int, int, int, int] | None:
     height, width = page.shape[:2]
     x1, y1, x2, y2 = (int(round(float(value))) for value in xyxy)
@@ -158,7 +147,7 @@ def _renderable_blocks(text_blocks: Sequence["TextBlock"]) -> list["TextBlock"]:
     copied = []
     for block in text_blocks:
         translation = getattr(block, "translation", "")
-        if not translation or len(translation) == 1:
+        if not translation or not translation.strip():
             continue
         block_copy = block.deep_copy()
         block_copy.xyxy = np.asarray(block_copy.xyxy, dtype=np.int32).copy()
@@ -176,15 +165,19 @@ def render_translation(
     *,
     target_lang: str,
     font_family: str = "",
-    font_color="#000000",
     outline_color: str | None = "#FFFFFF",
     outline_width: float = 1.0,
     max_font_size: int = 40,
     min_font_size: int = 10,
     line_spacing: float = 1.2,
 ) -> RenderedPage:
-    """Render translations into the Page and encode the result as RGB PNG."""
-    if target_lang not in _PUBLIC_TARGET_LANGS:
+    """Render translations into the Page and encode the result as RGB PNG.
+
+    Text styling is fixed by the service: only the layout controls needed by
+    the contract (wrapping, fitting, outlines, rotation, RTL and vertical CJK)
+    are exposed. Per-Text-block color, weight and alignment are ignored.
+    """
+    if target_lang not in SUPPORTED_TARGET_LANGS:
         raise ValueError(f"Unsupported target language: {target_lang}")
     layout_code = _effective_layout_target(target_lang)
     layout_target = _LAYOUT_TARGET_NAMES[layout_code]
@@ -202,83 +195,84 @@ def render_translation(
 
     renderer = ImageSaveRenderer(page)
     rendered: list[RenderedTextBlock] = []
+    alignment = Qt.AlignmentFlag.AlignCenter
 
-    for block in prepared:
-        x1, y1, width, height = (int(value) for value in block.xywh)
-        box = _clamp_xyxy((x1, y1, x1 + width, y1 + height), page)
-        if box is None:
-            continue
-        x1, y1, x2, y2 = box
-        width, height = x2 - x1, y2 - y1
+    try:
+        for block in prepared:
+            x1, y1, width, height = (int(value) for value in block.xywh)
+            box = _clamp_xyxy((x1, y1, x1 + width, y1 + height), page)
+            if box is None:
+                continue
+            x1, y1, x2, y2 = box
+            width, height = x2 - x1, y2 - y1
 
-        alignment = _alignment_flag(getattr(block, "alignment", ""))
-        wrapped = wrap_blocks_for_rendering(
-            [block],
-            layout_target,
-            font_family=font_family,
-            line_spacing=line_spacing or 1.2,
-            outline_width=outline_width,
-            alignment=alignment,
-            direction=direction,
-            init_font_size=max_font_size or 40,
-            min_font_size=min_font_size or 10,
-        )[0]
-        vertical = is_vertical_block(block, get_language_code(layout_target))
+            wrapped = wrap_blocks_for_rendering(
+                [block],
+                layout_target,
+                font_family=font_family,
+                line_spacing=line_spacing or 1.2,
+                outline_width=outline_width,
+                alignment=alignment,
+                direction=direction,
+                init_font_size=max_font_size or 40,
+                min_font_size=min_font_size or 10,
+            )[0]
+            vertical = is_vertical_block(block, get_language_code(layout_target))
 
-        text_color = _qcolor(
-            getattr(block, "font_color", ()) or font_color, "#000000"
-        )
-        stroke_color = _optional_qcolor(
-            getattr(block, "outline_color", None) or outline_color, outline_color
-        )
-        outlines = []
-        if stroke_color is not None and outline_width > 0:
-            outlines.append(
-                OutlineInfo(
-                    start=0,
-                    end=max(0, len(wrapped.text) - 1),
-                    color=stroke_color,
-                    width=float(outline_width),
-                    type=OutlineType.Full_Document,
+            stroke_color = _optional_qcolor(outline_color, None)
+            outlines = []
+            if stroke_color is not None and outline_width > 0:
+                outlines.append(
+                    OutlineInfo(
+                        start=0,
+                        end=max(0, len(wrapped.text) - 1),
+                        color=stroke_color,
+                        width=float(outline_width),
+                        type=OutlineType.Full_Document,
+                    )
+                )
+
+            props = TextItemProperties(
+                text=wrapped.text,
+                font_family=font_family,
+                font_size=wrapped.font_size,
+                text_color=QColor("#000000"),
+                alignment=alignment,
+                line_spacing=line_spacing or 1.2,
+                outline_color=stroke_color,
+                outline_width=float(outline_width),
+                outline=bool(outlines),
+                bold=False,
+                italic=False,
+                underline=False,
+                direction=direction,
+                position=(x1, y1),
+                rotation=float(getattr(block, "angle", 0) or 0),
+                scale=1.0,
+                transform_origin=(width / 2, height / 2),
+                width=float(width),
+                height=float(height),
+                vertical=vertical,
+                selection_outlines=outlines,
+            )
+            renderer.add_state_to_image({"text_items_state": [props.to_dict()]})
+            rendered.append(
+                RenderedTextBlock(
+                    text=wrapped.text,
+                    font_size=wrapped.font_size,
+                    xyxy=(x1, y1, x2, y2),
+                    rotation=props.rotation,
+                    vertical=vertical,
+                    direction=direction,
                 )
             )
 
-        props = TextItemProperties(
-            text=wrapped.text,
-            font_family=font_family,
-            font_size=wrapped.font_size,
-            text_color=text_color,
-            alignment=alignment,
-            line_spacing=line_spacing or 1.2,
-            outline_color=stroke_color,
-            outline_width=float(outline_width),
-            outline=bool(outlines),
-            bold=bool(getattr(block, "bold", False)),
-            italic=bool(getattr(block, "italic", False)),
-            underline=bool(getattr(block, "underline", False)),
-            direction=direction,
-            position=(x1, y1),
-            rotation=float(getattr(block, "angle", 0) or 0),
-            scale=1.0,
-            transform_origin=(width / 2, height / 2),
-            width=float(width),
-            height=float(height),
-            vertical=vertical,
-            selection_outlines=outlines,
-        )
-        renderer.add_state_to_image({"text_items_state": [props.to_dict()]})
-        rendered.append(
-            RenderedTextBlock(
-                text=wrapped.text,
-                font_size=wrapped.font_size,
-                xyxy=(x1, y1, x2, y2),
-                rotation=props.rotation,
-                vertical=vertical,
-                direction=direction,
-            )
-        )
+        final_rgb = renderer.render_to_image()
+    finally:
+        close = getattr(renderer, "close", None)
+        if callable(close):
+            close()
 
-    final_rgb = renderer.render_to_image()
     buffer = io.BytesIO()
     Image.fromarray(final_rgb, mode="RGB").save(buffer, format="PNG")
     return RenderedPage(png_bytes=buffer.getvalue(), text_blocks=tuple(rendered))

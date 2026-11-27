@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-import time
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Protocol
+from queue import Empty, Queue
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -15,6 +16,7 @@ from ..config import Config
 from ..detection.factory import DetectionEngineFactory
 from ..detection.page_detection import PreparedPage, prepare_page
 from ..detection.script_detection import ScriptDetector
+from ..languages import SUPPORTED_SOURCE_LANGS, SUPPORTED_TARGET_LANGS
 from ..ocr.factory import OCRFactory
 from ..ocr.processor import OCRProcessor
 from ..rendering.compositor import RenderedPage, render_translation
@@ -23,9 +25,6 @@ from ..utils.textblock import TextBlock
 from .inpainting_stage import erase_original_text
 
 logger = logging.getLogger(__name__)
-
-SUPPORTED_TARGET_LANGS = frozenset({"en", "ar"})
-SUPPORTED_SOURCE_LANGS = frozenset({"en", "zh", "ja"})
 
 
 class TranslationPipelineError(Exception):
@@ -80,7 +79,7 @@ class PreparePageStage(Protocol):
 class RecognizeStage(Protocol):
     def __call__(
         self,
-        image: np.ndarray,
+        page: np.ndarray,
         text_blocks: list[TextBlock],
         *,
         source_lang: str | None,
@@ -100,14 +99,14 @@ class TranslateStage(Protocol):
 
 class EraseStage(Protocol):
     def __call__(
-        self, image: np.ndarray, text_blocks: Sequence[TextBlock]
+        self, page: np.ndarray, text_blocks: Sequence[TextBlock]
     ) -> np.ndarray: ...
 
 
 class RenderStage(Protocol):
     def __call__(
         self,
-        image: np.ndarray,
+        page: np.ndarray,
         text_blocks: Sequence[TextBlock],
         *,
         target_lang: str,
@@ -131,10 +130,10 @@ def _default_prepare_page(
 
 
 def _default_recognize(
-    image: np.ndarray, text_blocks: list[TextBlock], *, source_lang: str | None
+    page: np.ndarray, text_blocks: list[TextBlock], *, source_lang: str | None
 ) -> Sequence[TextBlock]:
     return OCRProcessor(source_lang=source_lang or "Auto").process(
-        image, text_blocks
+        page, text_blocks
     )
 
 
@@ -171,9 +170,27 @@ def _default_translate(
 
 
 def release_models() -> None:
-    """Unload the ONNX sessions cached by detection and OCR after a request."""
+    """Final safety net: unload any cached detection/OCR engine left behind."""
     for factory in (DetectionEngineFactory, OCRFactory):
-        factory.release_all()
+        _safe_release(factory.__name__, factory.release_all)
+
+
+def release_inpainter_resources() -> None:
+    """The erase stage closes its LaMa handler in its own finally block."""
+    # No process-wide inpainter cache exists; the stage owns the session.
+
+
+def release_renderer_resources() -> None:
+    """The render stage closes its Qt renderer in its own finally block."""
+    # QApplication is shared across requests; only per-render resources are closed.
+
+
+def _safe_release(name: str, release: Callable[[], None]) -> None:
+    """Call a release hook without letting a stub or engine failure abort a request."""
+    try:
+        release()
+    except Exception:
+        logger.exception("could not release %s resources", name)
 
 
 @dataclass(frozen=True)
@@ -185,6 +202,10 @@ class PipelineStages:
     translate: TranslateStage = _default_translate
     erase: EraseStage = erase_original_text
     render: RenderStage = render_translation
+    release_detection: Callable[[], None] = DetectionEngineFactory.release_all
+    release_ocr: Callable[[], None] = OCRFactory.release_all
+    release_inpainter: Callable[[], None] = release_inpainter_resources
+    release_renderer: Callable[[], None] = release_renderer_resources
     cleanup: Callable[[], None] = release_models
 
     @classmethod
@@ -193,83 +214,147 @@ class PipelineStages:
 
 
 class TranslationPipeline:
-    """Run the Page stages in order within one hard wall-clock budget."""
+    """Run the Page stages inside a hard wall-clock budget for the whole request."""
 
     def __init__(
         self,
         config: Config,
         *,
         stages: PipelineStages | None = None,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
         self.stages = stages or PipelineStages.for_config(config)
-        self._clock = clock
+
+    @staticmethod
+    def _check_cancelled(cancelled: threading.Event) -> None:
+        if cancelled.is_set():
+            raise RequestTimeoutError("Page translation exceeded the time limit")
+
+    def _run_model_stage(
+        self,
+        name: str,
+        stage: Callable[..., Any],
+        release: Callable[[], None],
+        cancelled: threading.Event,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        self._check_cancelled(cancelled)
+        try:
+            return stage(*args, **kwargs)
+        finally:
+            _safe_release(name, release)
+
+    def _run_stages(
+        self, request: TranslationRequest, cancelled: threading.Event
+    ) -> TranslationResult:
+        prepared = self._run_model_stage(
+            "detection",
+            self.stages.prepare_page,
+            self.stages.release_detection,
+            cancelled,
+            request.page_bytes,
+            source_lang=request.source_lang,
+            max_upload_bytes=self.config.max_upload_bytes,
+        )
+        if not prepared.text_blocks:
+            raise NoTextDetectedError("no Text blocks detected on the Page")
+
+        self._run_model_stage(
+            "OCR",
+            self.stages.recognize,
+            self.stages.release_ocr,
+            cancelled,
+            prepared.page,
+            prepared.text_blocks,
+            source_lang=prepared.source_lang or None,
+        )
+        source_blocks = [
+            block
+            for block in prepared.text_blocks
+            if (getattr(block, "text", "") or "").strip()
+        ]
+        if not source_blocks:
+            raise NoTextDetectedError("no source text detected on the Page")
+
+        self._check_cancelled(cancelled)
+        try:
+            translations = self.stages.translate(
+                [block.text for block in source_blocks],
+                source_lang=prepared.source_lang or None,
+                target_lang=request.target_lang,
+                extra_context=request.extra_context,
+            )
+        except TranslationPipelineError:
+            raise
+        except Exception as exc:
+            raise TranslationFailedError("translation failed") from exc
+        self._check_cancelled(cancelled)
+        if len(translations) != len(source_blocks):
+            raise TranslationFailedError(
+                "translation count does not match the source Text blocks"
+            )
+
+        for block, translation in zip(source_blocks, translations):
+            block.translation = (translation or "").strip()
+            block.target_lang = request.target_lang
+
+        cleaned_page = self._run_model_stage(
+            "inpainting",
+            self.stages.erase,
+            self.stages.release_inpainter,
+            cancelled,
+            prepared.page,
+            prepared.text_blocks,
+        )
+        rendered_page = self._run_model_stage(
+            "rendering",
+            self.stages.render,
+            self.stages.release_renderer,
+            cancelled,
+            cleaned_page,
+            prepared.text_blocks,
+            target_lang=request.target_lang,
+        )
+        self._check_cancelled(cancelled)
+        return TranslationResult(
+            png_bytes=rendered_page.png_bytes,
+            detected_source_lang=prepared.detected_source_lang,
+            text_block_count=rendered_page.text_block_count,
+        )
 
     def translate(self, request: TranslationRequest) -> TranslationResult:
-        deadline = self._clock() + self.config.request_timeout_seconds
+        """Return the translated Page or raise 504 before the budget expires.
 
-        def check_deadline() -> None:
-            if self._clock() >= deadline:
-                raise RequestTimeoutError("Page translation exceeded the time limit")
+        The stage chain runs in a daemon worker so a blocking detector, OCR,
+        inpainting or rendering call cannot overrun the request. A timed-out
+        worker is cancelled between stages and its result is never returned,
+        so no partial Page can escape.
+        """
+        cancelled = threading.Event()
+        outcome: Queue[tuple[str, object]] = Queue(maxsize=1)
+
+        def run() -> None:
+            try:
+                outcome.put(("result", self._run_stages(request, cancelled)))
+            except BaseException as exc:
+                outcome.put(("error", exc))
+            finally:
+                _safe_release("Page translation", self.stages.cleanup)
+
+        worker = threading.Thread(
+            target=run, name="page-translation", daemon=True
+        )
+        worker.start()
+        worker.join(timeout=max(0.0, self.config.request_timeout_seconds))
+        if worker.is_alive():
+            cancelled.set()
+            raise RequestTimeoutError("Page translation exceeded the time limit")
 
         try:
-            check_deadline()
-            prepared = self.stages.prepare_page(
-                request.page_bytes,
-                source_lang=request.source_lang,
-                max_upload_bytes=self.config.max_upload_bytes,
-            )
-            check_deadline()
-            if not prepared.text_blocks:
-                raise NoTextDetectedError("no Text blocks detected on the Page")
-
-            self.stages.recognize(
-                prepared.image, prepared.text_blocks, source_lang=prepared.source_lang or None
-            )
-            check_deadline()
-            source_blocks = [
-                block
-                for block in prepared.text_blocks
-                if (getattr(block, "text", "") or "").strip()
-            ]
-            if not source_blocks:
-                raise NoTextDetectedError("no source text detected on the Page")
-
-            try:
-                translations = self.stages.translate(
-                    [block.text for block in source_blocks],
-                    source_lang=prepared.source_lang or None,
-                    target_lang=request.target_lang,
-                    extra_context=request.extra_context,
-                )
-            except TranslationPipelineError:
-                raise
-            except Exception as exc:
-                raise TranslationFailedError("translation failed") from exc
-            check_deadline()
-            if len(translations) != len(source_blocks):
-                raise TranslationFailedError(
-                    "translation count does not match the source Text blocks"
-                )
-
-            for block, translation in zip(source_blocks, translations):
-                block.translation = (translation or "").strip()
-                block.target_lang = request.target_lang
-
-            cleaned_page = self.stages.erase(prepared.image, prepared.text_blocks)
-            check_deadline()
-            rendered_page = self.stages.render(
-                cleaned_page, prepared.text_blocks, target_lang=request.target_lang
-            )
-            check_deadline()
-            return TranslationResult(
-                png_bytes=rendered_page.png_bytes,
-                detected_source_lang=prepared.detected_source_lang,
-                text_block_count=rendered_page.text_block_count,
-            )
-        finally:
-            try:
-                self.stages.cleanup()
-            except Exception:
-                logger.exception("could not unload Page translation models")
+            kind, payload = outcome.get_nowait()
+        except Empty as exc:
+            raise RequestTimeoutError("Page translation worker stopped") from exc
+        if kind == "error":
+            raise payload
+        return payload  # type: ignore[return-value]

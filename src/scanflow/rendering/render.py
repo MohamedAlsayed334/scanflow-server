@@ -467,7 +467,7 @@ def wrap_blocks_for_rendering(
     for blk in blk_list:
         _, _, width, height = blk.xywh
         translation = blk.translation
-        if not translation or len(translation) == 1:
+        if not translation or not translation.strip():
             continue
 
         vertical = is_vertical_block(blk, trg_lng_cd)

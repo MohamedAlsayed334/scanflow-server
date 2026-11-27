@@ -1,5 +1,6 @@
 """Factory for local OCR engines (PPOCRv5 ONNX and MangaOCR mobile ONNX)."""
 
+from ..utils.model_release import close_and_clear
 from .base import OCREngine
 from .ppocr import PPOCRv5Engine
 from .manga_ocr.mobile import MangaOCRMobileONNXEngine
@@ -34,12 +35,7 @@ class OCRFactory:
     @classmethod
     def release_all(cls) -> None:
         """Close cached OCR ONNX engines after a request so no model stays resident."""
-        engines = list(cls._engines.values())
-        cls._engines.clear()
-        for engine in engines:
-            close = getattr(engine, "close", None)
-            if callable(close):
-                close()
+        close_and_clear(cls._engines)
 
     @classmethod
     def _resolve_backend(cls, backend: str | None = None) -> str:

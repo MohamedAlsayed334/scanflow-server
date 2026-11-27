@@ -26,6 +26,13 @@ class ImageSaveRenderer:
         self.scene.setSceneRect(0, 0, self.qimage.width(), self.qimage.height())
         self.scene.addItem(self.pixmap_item)
 
+    def close(self) -> None:
+        """Drop Qt scene resources once the Page has been encoded."""
+        self.scene.clear()
+        self.pixmap_item = None
+        self.pixmap = None
+        self.qimage = None
+
     def img_array_to_qimage(self, rgb_img: np.ndarray) -> QtGui.QImage:
         height, width, channel = rgb_img.shape
         bytes_per_line = channel * width

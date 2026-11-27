@@ -131,6 +131,11 @@ class OCRProcessor:
     def _bucket_for_block(
         self, blk: TextBlock, page_source_lang: str, dominant_script: str
     ) -> str:
+        # An explicit Source language from the request is authoritative: a
+        # Script observed on one Text block must not silently reroute it.
+        if page_source_lang not in ("Auto", ""):
+            return _bucket_for_source_lang(page_source_lang)
+
         script = normalize_script(getattr(blk, "script", ""))
         script_lang = source_lang_for_script(script)
         if script_lang:
@@ -140,16 +145,13 @@ class OCRProcessor:
         if block_source_lang not in ("Auto", ""):
             return _bucket_for_source_lang(block_source_lang)
 
-        if page_source_lang in ("Auto", ""):
-            # scanflow's Auto path uses an area-dominant Script, then its
-            # standard fallback for a Script it cannot route.
-            if dominant_script:
-                dominant_lang = source_lang_for_script(dominant_script)
-                if dominant_lang:
-                    return _bucket_for_source_lang(dominant_lang)
-            return get_ocr_bucket_for_script(script)
-
-        return _bucket_for_source_lang(page_source_lang)
+        # scanflow's Auto path uses an area-dominant Script, then its standard
+        # fallback for a Script it cannot route.
+        if dominant_script:
+            dominant_lang = source_lang_for_script(dominant_script)
+            if dominant_lang:
+                return _bucket_for_source_lang(dominant_lang)
+        return get_ocr_bucket_for_script(script)
 
     def _dispatch_japanese(
         self, img: np.ndarray, blk_list: list[TextBlock], engine: OCREngine

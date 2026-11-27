@@ -220,19 +220,23 @@ def test_long_translation_wraps_and_shrinks_to_fit(qt_app) -> None:
     assert changed.any()
 
 
-def test_single_character_translations_are_not_counted_as_rendered(qt_app) -> None:
+def test_single_character_translations_are_rendered_but_blank_ones_are_skipped(
+    qt_app,
+) -> None:
     from scanflow.rendering.compositor import render_translation
 
-    page = np.full((80, 200, 3), 255, dtype=np.uint8)
+    page = np.full((80, 260, 3), 255, dtype=np.uint8)
     blocks = [
         _block(xyxy=(10, 10, 60, 60), translation="?"),
-        _block(xyxy=(100, 10, 180, 60), translation="Hello"),
+        _block(xyxy=(70, 10, 120, 60), translation="好"),
+        _block(xyxy=(130, 10, 180, 60), translation="Hello"),
+        _block(xyxy=(190, 10, 240, 60), translation="   "),
     ]
 
     result = render_translation(page, blocks, target_lang="en")
 
-    assert result.text_block_count == 1
-    assert [layout.text for layout in result.text_blocks] == ["Hello"]
+    assert result.text_block_count == 3
+    assert [layout.text for layout in result.text_blocks] == ["?", "好", "Hello"]
 
 
 def test_render_translation_does_not_mutate_the_callers_text_blocks(qt_app) -> None:
@@ -273,21 +277,61 @@ def test_text_block_partly_outside_the_page_is_clamped_before_rendering(qt_app) 
     assert result.text_block_count == 1
 
 
-def test_block_font_color_overrides_the_default_text_color(qt_app) -> None:
+def test_per_block_styling_is_not_part_of_the_service_surface(qt_app) -> None:
     from scanflow.rendering.compositor import render_translation
 
     page = np.full((80, 180, 3), 255, dtype=np.uint8)
-    block = _block(
-        xyxy=(10, 10, 170, 70), translation="AB", font_color=(255, 0, 0)
+    styled = _block(
+        xyxy=(10, 10, 170, 70),
+        translation="AB",
+        font_color=(255, 0, 0),
+        alignment="right",
     )
+    styled.bold = True
+    styled.italic = True
+    styled.underline = True
+    plain = _block(xyxy=(10, 10, 170, 70), translation="AB")
 
-    result = render_translation(
-        page, [block], target_lang="en", outline_color=None
+    styled_result = render_translation(
+        page, [styled], target_lang="en", outline_color=None
     )
-    painted = np.asarray(Image.open(io.BytesIO(result.png_bytes)))
+    plain_result = render_translation(
+        page, [plain], target_lang="en", outline_color=None
+    )
+    painted = np.asarray(Image.open(io.BytesIO(styled_result.png_bytes)))
+    expected = np.asarray(Image.open(io.BytesIO(plain_result.png_bytes)))
     is_red = (painted[:, :, 0] > 180) & (painted[:, :, 1] < 80) & (painted[:, :, 2] < 80)
 
-    assert is_red.any()
+    assert styled_result.text_block_count == 1
+    np.testing.assert_array_equal(painted, expected)
+    assert not is_red.any()
+
+
+def test_renderer_resources_are_closed_after_rendering(qt_app, monkeypatch) -> None:
+    from scanflow.rendering import compositor, save_renderer
+
+    created: list[TrackingRenderer] = []
+
+    class TrackingRenderer(save_renderer.ImageSaveRenderer):
+        def __init__(self, page):
+            super().__init__(page)
+            self.was_closed = False
+            created.append(self)
+
+        def close(self) -> None:
+            self.was_closed = True
+            super().close()
+
+    monkeypatch.setattr(compositor, "ImageSaveRenderer", TrackingRenderer)
+
+    page = np.full((60, 100, 3), 255, dtype=np.uint8)
+    result = compositor.render_translation(
+        page, [_block(xyxy=(10, 10, 90, 50))], target_lang="en"
+    )
+
+    assert result.text_block_count == 1
+    assert len(created) == 1
+    assert created[0].was_closed is True
 
 
 def _block(

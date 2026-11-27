@@ -23,12 +23,12 @@ def encode_page(
     format: str = "PNG",
     ink_boxes: tuple[tuple[int, int, int, int], ...] = (),
 ) -> bytes:
-    image = Image.new("RGB", (width, height), "white")
-    draw = ImageDraw.Draw(image)
+    page = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(page)
     for box in ink_boxes:
         draw.rectangle(box, fill="black")
     buffer = BytesIO()
-    image.save(buffer, format=format)
+    page.save(buffer, format=format)
     return buffer.getvalue()
 
 
@@ -53,7 +53,7 @@ def test_prepare_page_caps_long_side_at_1600_px() -> None:
         detector_session=EmptyDetrSession(),
     )
 
-    assert result.image.shape == (800, 1600, 3)
+    assert result.page.shape == (800, 1600, 3)
 
 
 def test_prepare_page_leaves_small_pages_unchanged() -> None:
@@ -62,7 +62,7 @@ def test_prepare_page_leaves_small_pages_unchanged() -> None:
         detector_session=EmptyDetrSession(),
     )
 
-    assert result.image.shape == (1200, 900, 3)
+    assert result.page.shape == (1200, 900, 3)
 
 
 @pytest.mark.parametrize("payload", [b"", b"not an image"])
@@ -81,9 +81,9 @@ def test_prepare_page_rejects_oversized_page() -> None:
 
 
 def test_prepare_page_rejects_unsupported_format() -> None:
-    image = Image.new("RGB", (64, 64), "white")
+    page = Image.new("RGB", (64, 64), "white")
     buffer = BytesIO()
-    image.save(buffer, format="BMP")
+    page.save(buffer, format="BMP")
 
     with pytest.raises(InvalidPageError):
         prepare_page(buffer.getvalue(), detector_session=EmptyDetrSession())
@@ -262,4 +262,4 @@ def test_prepare_page_without_text_returns_a_clean_result() -> None:
 
     assert result.text_blocks == []
     assert result.source_lang == ""
-    assert result.image.shape == (480, 640, 3)
+    assert result.page.shape == (480, 640, 3)

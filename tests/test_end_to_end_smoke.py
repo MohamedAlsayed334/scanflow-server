@@ -56,20 +56,20 @@ def test_stubbed_page_translation_returns_rendered_png_with_response_headers(
     def prepare(data, *, source_lang, max_upload_bytes) -> PreparedPage:
         assert data.startswith(b"\x89PNG")
         return PreparedPage(
-            image=page,
+            page=page,
             text_blocks=blocks,
             source_lang="ja",
         )
 
-    def recognize(image, text_blocks, *, source_lang) -> list[TextBlock]:
+    def recognize(page, text_blocks, *, source_lang) -> list[TextBlock]:
         for block, text in zip(text_blocks, ("Hello", "World")):
             block.text = text
         return list(text_blocks)
 
-    def erase(image, text_blocks) -> np.ndarray:
-        return image
+    def erase(page, text_blocks) -> np.ndarray:
+        return page
 
-    def render(image, text_blocks, *, target_lang) -> SimpleNamespace:
+    def render(page, text_blocks, *, target_lang) -> SimpleNamespace:
         rendered_blocks.extend(text_blocks)
         return SimpleNamespace(
             png_bytes=b"\x89PNG\r\n\x1a\nstub-rendered-page", text_block_count=2

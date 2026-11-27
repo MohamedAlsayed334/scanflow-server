@@ -75,7 +75,7 @@ def test_mixed_scripts_do_not_dominate_and_fall_back_to_chinese_ocr() -> None:
     ]
 
 
-def test_block_script_overrides_the_explicit_page_source_language() -> None:
+def test_explicit_source_lang_overrides_each_text_block_script() -> None:
     factory = StubFactory()
     japanese = make_block((10, 10, 50, 50), script="Japanese_vert")
     english = make_block((60, 10, 100, 50))
@@ -84,8 +84,8 @@ def test_block_script_overrides_the_explicit_page_source_language() -> None:
         PAGE, [japanese, english]
     )
 
-    assert factory.requests == ["japanese", "en"]
-    assert japanese.text == "japanese:recognized"
+    assert factory.requests == ["en"]
+    assert japanese.text == "en:recognized"
     assert english.text == "en:recognized"
 
 
