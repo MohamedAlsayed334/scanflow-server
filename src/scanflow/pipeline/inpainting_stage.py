@@ -33,19 +33,25 @@ def erase_original_text(
     page: np.ndarray,
     text_blocks: Sequence[TextBlock],
     *,
+    inpaint_model: str = "lama",
     session_factory: Callable[..., Any] | None = None,
 ) -> np.ndarray:
     """Return a Page with the original text of renderable Text blocks erased.
 
-    The LaMa ONNX model is created for this stage only and released before the
-    cleaned Page is returned. A stub ``session_factory`` keeps tests offline.
+    The selected ONNX inpainter (``aot`` or ``lama``) is created for this stage
+    only and released before the cleaned Page is returned. A stub
+    ``session_factory`` keeps tests offline.
     """
     blocks = [block for block in text_blocks if _can_erase(block)]
     mask = generate_mask(page, blocks, default_padding=TEXT_MASK_PADDING)
     if not np.any(mask):
         return page.copy()
 
-    handler = InpaintingHandler(_INPAINTING_CONFIG, session_factory=session_factory)
+    handler = InpaintingHandler(
+        _INPAINTING_CONFIG,
+        model_name=inpaint_model,
+        session_factory=session_factory,
+    )
     try:
         return handler.manual_inpaint(page, mask, blk_list=blocks)
     finally:

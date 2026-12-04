@@ -24,6 +24,13 @@ def _bool_env(name: str, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _csv_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
 def load_env_file(env_path: Path | None = None) -> Path | None:
     """Load simple ``KEY=VALUE`` pairs into ``os.environ``.
 
@@ -79,12 +86,18 @@ class Config:
     max_batch_bytes: int = 100 * 1024 * 1024
     ocr_retry_enabled: bool = False
     ocr_min_confidence: float = 0.5
+    inpaint_model: str = "aot"
+    auto_install_fonts: bool = True
+    cors_allow_origins: tuple[str, ...] = ("*",)
 
     @classmethod
     def from_env(cls) -> "Config":
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         api_key = os.environ.get("OPENAI_API_KEY") or None
         api_token = os.environ.get("API_TOKEN") or None
+        inpaint_model = (os.environ.get("INPAINT_MODEL") or "aot").strip().lower()
+        if inpaint_model not in {"aot", "lama"}:
+            raise ValueError(f"Unsupported INPAINT_MODEL: {inpaint_model!r}")
         return cls(
             model_dir=Path(os.environ.get("MODEL_DIR", "./models")),
             qt_qpa_platform=os.environ["QT_QPA_PLATFORM"],
@@ -101,4 +114,7 @@ class Config:
             max_batch_bytes=_int_env("MAX_BATCH_BYTES", 100 * 1024 * 1024),
             ocr_retry_enabled=_bool_env("OCR_RETRY_ENABLED", False),
             ocr_min_confidence=_float_env("OCR_MIN_CONFIDENCE", 0.5),
+            inpaint_model=inpaint_model,
+            auto_install_fonts=_bool_env("AUTO_INSTALL_FONTS", True),
+            cors_allow_origins=_csv_env("CORS_ALLOW_ORIGINS", ("*",)),
         )

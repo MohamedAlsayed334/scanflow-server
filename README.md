@@ -86,6 +86,8 @@ uv run scanflow-translate page.png -t ar
 uv run scanflow-translate page.png \
   --target-lang ar \
   --source-lang en \
+  --inpaint-model aot \
+  --font-family "Noto Naskh Arabic" \
   --url http://127.0.0.1:8000 \
   --token "$API_TOKEN" \
   --extra-context "Keep character names consistent" \
@@ -134,35 +136,35 @@ curl -sS -D translated.headers -o translated.png \
   http://127.0.0.1:8000/translate-image
 ```
 
-or `-H "X-API-Key: $API_TOKEN"`. `GET /health`, `/docs`, and `/openapi.json` do not require a token.
+or `-H "X-API-Key: $API_TOKEN"`. `GET /health`, `/v2/info`, `/`, `/admin`, `/docs`, and `/openapi.json` do not require a token.
 
-A successful response is `image/png`, with `X-Detected-Source-Lang` and `X-Text-Block-Count`
-headers. Omit `source_lang` to auto-detect it, or set `source_lang` to `en`, `zh`, or `ja`.
-`target_lang` is required and must be `en` or `ar`.
+A successful response is `image/png`, with `X-Detected-Source-Lang`, `X-Text-Block-Count`,
+`X-Inpaint-Model`, and `X-Font-Family` headers. Omit `source_lang` to auto-detect it, or set
+`source_lang` to `en`, `zh`, or `ja` (`ko`, `ru`, `fr`, `de`, `es` also supported on `/v2/*`).
+`target_lang` is required (`en` or `ar` on v1; also `ko`, `ru`, `fr`, `de`, `es`, `zh`, `ja` on `/v2/*`).
+Optional `inpaint_model` selects `aot` (default, ~23 MB) or `lama` (~197 MB), and `font_family`
+selects `auto` or a specific font (`Noto Sans`, `Noto Naskh Arabic`, `Noto Kufi Arabic`, `Cairo`, `Amiri`).
 
-Open the interactive API docs at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). The raw
-OpenAPI document is served at `http://127.0.0.1:8000/openapi.json`.
+Open the Admin Studio UI at [http://127.0.0.1:8000/](http://127.0.0.1:8000/) (or `/admin`), or view the
+raw Swagger UI at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). The raw OpenAPI document
+is served at `http://127.0.0.1:8000/openapi.json`.
 
-## System font requirement
+## Auto-installed fonts (Arabic & Latin)
 
-The Qt renderer needs **Noto Sans** and **Noto Naskh Arabic** installed as system fonts for English
-and Arabic text. Font binaries are not committed to this repository. On Debian/Ubuntu:
-
-```bash
-sudo apt-get install -y fonts-noto-core
-fc-list | grep -E 'Noto Sans|Noto Naskh Arabic'
-```
-
-`fonts-noto-core` provides both families. Choose similar OS packages on other platforms. Without
-them, translated text can render with missing glyphs or fall back to an unrelated font.
+By default (`AUTO_INSTALL_FONTS=true`), `scanflow-server` automatically downloads and registers
+requested font families into `$MODEL_DIR/fonts` on first render (`Noto Sans`, `Noto Naskh Arabic`,
+`Noto Kufi Arabic`, `Cairo`, `Amiri`) using Qt's `QFontDatabase`, so **no manual `apt-get` font
+installation is required** for Arabic or English output. System fonts (such as `fonts-noto-core` on
+Debian/Ubuntu) remain optional if you disable `AUTO_INSTALL_FONTS=false`.
 
 ## Documentation
 
 | Document | What it covers |
 |---|---|
 | [docs/server-manual.md](docs/server-manual.md) | Installation, every CLI flag and environment variable, model cache, providers, troubleshooting |
-| [docs/api-reference.md](docs/api-reference.md) | HTTP contract, headers, errors, and `curl` / Python / JavaScript clients |
-| [docs/architecture.md](docs/architecture.md) | Pipeline diagram, stage-by-stage walkthrough, package map, testing design |
+| [docs/api-reference.md](docs/api-reference.md) | HTTP contract, Admin Studio routes, headers, errors, and `curl` / Python / JavaScript clients |
+| [docs/architecture.md](docs/architecture.md) | Pipeline diagram, `src/scanflow/` package layout rationale, stage-by-stage walkthrough |
+| [docs/scanflow-translation-review.md](docs/scanflow-translation-review.md) | Audit of `backend/scanflow` translation bugs and server hardening |
 | [docs/manual-verification.md](docs/manual-verification.md) | Manual real-weight release checklist |
 | [plan.md](plan.md) | v1 status and the v2 roadmap |
 | [GLOSSARY.md](GLOSSARY.md) | Canonical terms: Page, Text block, Bubble, Free text, Script, Source language |

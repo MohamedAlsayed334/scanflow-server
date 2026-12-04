@@ -12,8 +12,9 @@ import time
 from scanflow import imkit as imk
 import numpy as np
 
-from . import LaMa
+from .aot import AOT
 from .boxes import merge_overlapping_padded_boxes
+from .lama import LaMa
 from .schema import Config, HDStrategy
 from ..utils.image_utils import (
     build_block_mask_data,
@@ -47,8 +48,17 @@ def call_inpaint_image(
 class InpaintingHandler:
     """Handles image inpainting without any GUI state."""
 
-    def __init__(self, config: Config | dict | None = None, *, session_factory=None):
+    def __init__(
+        self,
+        config: Config | dict | None = None,
+        *,
+        model_name: str = "lama",
+        session_factory=None,
+    ):
+        if model_name not in {"aot", "lama"}:
+            raise ValueError(f"Unsupported inpainting model: {model_name!r}")
         self.config = config or Config()
+        self.model_name = model_name
         self.inpainter_cache = None
         self.session_factory = session_factory
 
@@ -67,9 +77,10 @@ class InpaintingHandler:
 
     def _ensure_inpainter(self):
         if self.inpainter_cache is None:
-            logger.info("pre-inpaint: initializing LaMa on CPU")
+            logger.info("pre-inpaint: initializing %s on CPU", self.model_name)
             t0 = time.time()
-            self.inpainter_cache = LaMa("cpu", session_factory=self.session_factory)
+            model_cls = AOT if self.model_name == "aot" else LaMa
+            self.inpainter_cache = model_cls("cpu", session_factory=self.session_factory)
             logger.info("pre-inpaint: inpainter initialized in %.2fs", time.time() - t0)
         return self.inpainter_cache
 

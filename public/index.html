@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>scanflow-server · Admin Studio &amp; API Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="login-view" class="login-shell hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-badge">SF</span>
+        <div>
+          <h1>scanflow-server</h1>
+          <p class="muted">Comic &amp; Manhua Translation Admin Console</p>
+        </div>
+      </div>
+      <div id="login-health-banner" class="banner muted">Checking server status…</div>
+      <form id="login-form" class="stack">
+        <label class="field">
+          <span>API Token (<code>API_TOKEN</code>)</span>
+          <div class="input-row">
+            <input id="login-token" type="password" autocomplete="current-password" placeholder="Paste your API_TOKEN…" required />
+            <button type="button" id="toggle-token-visibility" class="btn-secondary">Show</button>
+          </div>
+        </label>
+        <div id="login-error" class="error-box hidden"></div>
+        <button type="submit" class="btn-primary">Sign In to Admin Studio</button>
+      </form>
+      <p class="help-note">
+        Protected endpoints require <code>Authorization: Bearer &lt;API_TOKEN&gt;</code> or <code>X-API-Key</code>.
+        Raw OpenAPI spec is also available at <a href="/docs" target="_blank" rel="noreferrer">/docs</a>.
+      </p>
+    </div>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand-row">
+        <span class="brand-badge">SF</span>
+        <div>
+          <h1>scanflow-server</h1>
+          <span class="muted small" id="server-origin-label"></span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="health-pill" class="pill">Checking…</span>
+        <a href="/docs" target="_blank" rel="noreferrer" class="btn-secondary link-btn">Raw /docs</a>
+        <button type="button" id="logout-btn" class="btn-secondary hidden">Sign Out</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="studio">Translation Studio</button>
+      <button type="button" class="tab" data-tab="guide">Endpoints &amp; Frontend Integration</button>
+      <button type="button" class="tab" data-tab="diagnostics">Diagnostics &amp; Fonts</button>
+    </nav>
+
+    <main class="container">
+      <!-- TAB 1: STUDIO -->
+      <section id="tab-studio" class="tab-panel active">
+        <div class="grid-two">
+          <form id="studio-form" class="card stack">
+            <h2>Run Translation</h2>
+
+            <div class="grid-form">
+              <label class="field">
+                <span>Execution Mode</span>
+                <select id="mode-select">
+                  <option value="async">Async Job (POST /v2/jobs — recommended)</option>
+                  <option value="sync">Sync (POST /translate-image)</option>
+                  <option value="batch">Batch Chapter (POST /v2/batches)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Inpainting Model</span>
+                <select id="inpaint-model-select">
+                  <option value="aot">aot (compact ~23 MB, low RAM)</option>
+                  <option value="lama">lama (high-detail ~197 MB)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Source Language</span>
+                <select id="source-lang-select">
+                  <option value="">Auto-detect (OSD Script)</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>Target Language</span>
+                <select id="target-lang-select"></select>
+              </label>
+
+              <label class="field">
+                <span>Font Family</span>
+                <select id="font-preset-select"></select>
+              </label>
+
+              <label class="field" id="custom-font-wrap">
+                <span>Custom Font Name (optional)</span>
+                <input id="custom-font-input" type="text" placeholder="Overrides preset if filled" />
+              </label>
+            </div>
+
+            <div id="v2-extra-options" class="grid-form">
+              <label class="checkbox-field">
+                <input id="ocr-retry-checkbox" type="checkbox" />
+                <span>Enable cross-engine OCR retry (<code>ocr_retry</code>)</span>
+              </label>
+              <div id="batch-only-options" class="hidden grid-form-inline">
+                <label class="field">
+                  <span>Archive Format</span>
+                  <select id="batch-format-select">
+                    <option value="zip">zip</option>
+                    <option value="cbz">cbz</option>
+                  </select>
+                </label>
+                <label class="checkbox-field">
+                  <input id="fail-fast-checkbox" type="checkbox" />
+                  <span>Fail fast</span>
+                </label>
+              </div>
+            </div>
+
+            <label class="field">
+              <span id="file-label">Page Image (PNG / JPEG / WebP)</span>
+              <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp" required />
+            </label>
+
+            <label class="field">
+              <span>Extra Context (translator hint only, never rendered)</span>
+              <input id="extra-context-input" type="text" placeholder="e.g. Martial arts manhua, formal tone" />
+            </label>
+
+            <label class="field" id="glossary-wrap">
+              <span>Glossary JSON (v2 optional)</span>
+              <textarea id="glossary-input" rows="2" placeholder='{"师兄": "Senior Brother", "宗门": "Sect"}'></textarea>
+            </label>
+
+            <div class="action-row">
+              <button type="submit" id="run-btn" class="btn-primary">Translate Now</button>
+              <span id="run-status" class="muted small"></span>
+            </div>
+            <div id="studio-error" class="error-box hidden"></div>
+          </form>
+
+          <div class="card stack">
+            <div class="card-header-row">
+              <h2>Preview &amp; Response</h2>
+              <a id="download-result-btn" class="btn-primary link-btn hidden" download="translated.png">Download Result</a>
+            </div>
+            <div id="result-meta" class="meta-chips hidden"></div>
+            <div class="preview-grid">
+              <div class="preview-box">
+                <div class="preview-title">Original Input</div>
+                <img id="preview-before" class="preview-img hidden" alt="Original Page" />
+                <div id="preview-before-empty" class="preview-empty muted">Select an image or archive</div>
+              </div>
+              <div class="preview-box">
+                <div class="preview-title">Translated Output</div>
+                <img id="preview-after" class="preview-img hidden" alt="Translated Page" />
+                <div id="preview-after-empty" class="preview-empty muted">Result will appear here</div>
+              </div>
+            </div>
+            <pre id="batch-log" class="code-box hidden"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: INTEGRATION GUIDE -->
+      <section id="tab-guide" class="tab-panel">
+        <div class="stack">
+          <div class="card stack">
+            <h2>How to Connect Your Manhua Web App</h2>
+            <p class="muted">
+              This server acts as a stateless image translation worker. For production web apps, send requests
+              from your <strong>backend/API route</strong> (so your <code>API_TOKEN</code> stays secret), poll
+              <code>/v2/jobs</code> or <code>/v2/batches</code>, download the finished PNG/ZIP, and save it into
+              your manhua chapter path. Browser-direct <code>fetch()</code> also works when <code>CORS_ALLOW_ORIGINS</code> permits your frontend origin.
+            </p>
+            <div class="endpoint-grid">
+              <div class="endpoint-card">
+                <div class="method-line"><span class="badge get">GET</span><code>/health</code> <span class="muted small">(Public)</span></div>
+                <p>Returns <code>200</code> when the translation provider is configured, or <code>503</code> otherwise.</p>
+              </div>
+              <div class="endpoint-card">
+                <div class="method-line"><span class="badge get">GET</span><code>/v2/info</code> <span class="muted small">(Public)</span></div>
+                <p>Returns supported languages, <code>inpaint_models</code> (<code>aot</code>, <code>lama</code>), font presets, and whether <code>API_TOKEN</code> is required.</p>
+              </div>
+              <div class="endpoint-card">
+                <div class="method-line"><span class="badge post">POST</span><code>/translate-image</code> <span class="muted small">(Token if set)</span></div>
+                <p>Synchronous single-Page translation. Fields: <code>file</code>, <code>target_lang</code>, optional <code>source_lang</code>, <code>extra_context</code>, <code>inpaint_model</code>, <code>font_family</code>. Returns <code>image/png</code> + headers.</p>
+              </div>
+              <div class="endpoint-card">
+                <div class="method-line"><span class="badge post">POST</span><code>/v2/jobs</code> <span class="muted small">(Token if set)</span></div>
+                <p>Recommended for web apps. Returns <code>202</code> with <code>job_id</code>. Poll <code>GET /v2/jobs/{id}</code>, download PNG at <code>GET /v2/jobs/{id}/result</code>, then <code>DELETE /v2/jobs/{id}</code>.</p>
+              </div>
+              <div class="endpoint-card">
+                <div class="method-line"><span class="badge post">POST</span><code>/v2/batches</code> <span class="muted small">(Token if set)</span></div>
+                <p>Upload multiple <code>files</code> or one <code>.zip</code>/<code>.cbz</code> <code>archive</code>. Poll <code>GET /v2/batches/{id}</code> and download translated <code>.zip</code>/<code>.cbz</code> + <code>manifest.json</code> from <code>/result</code>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div class="card-header-row">
+              <h3>Backend Integration Example (Node / Next.js → Save to Manhua Path)</h3>
+              <button type="button" class="btn-secondary copy-btn" data-copy-target="snippet-node">Copy</button>
+            </div>
+            <pre id="snippet-node" class="code-box"></pre>
+          </div>
+
+          <div class="card stack">
+            <div class="card-header-row">
+              <h3>Browser <code>fetch()</code> Example (Direct Frontend Call)</h3>
+              <button type="button" class="btn-secondary copy-btn" data-copy-target="snippet-fetch">Copy</button>
+            </div>
+            <pre id="snippet-fetch" class="code-box"></pre>
+          </div>
+
+          <div class="card stack">
+            <div class="card-header-row">
+              <h3><code>curl</code> Quick Test</h3>
+              <button type="button" class="btn-secondary copy-btn" data-copy-target="snippet-curl">Copy</button>
+            </div>
+            <pre id="snippet-curl" class="code-box"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DIAGNOSTICS -->
+      <section id="tab-diagnostics" class="tab-panel">
+        <div class="grid-two">
+          <div class="card stack">
+            <div class="card-header-row">
+              <h2>Server Capabilities &amp; Health</h2>
+              <button type="button" id="refresh-diag-btn" class="btn-secondary">Refresh</button>
+            </div>
+            <pre id="diag-json" class="code-box">Loading…</pre>
+          </div>
+          <div class="card stack">
+            <h2>Auto-Installable Font Presets</h2>
+            <p class="muted small">
+              When <code>AUTO_INSTALL_FONTS=true</code> (default), missing preset fonts are downloaded into
+              <code>$MODEL_DIR/fonts</code> and registered with Qt automatically—no manual <code>apt-get</code> needed.
+            </p>
+            <div id="fonts-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

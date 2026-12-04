@@ -40,6 +40,8 @@ class JobRecord:
     error_status_code: int | None = None
     detected_source_lang: str | None = None
     text_block_count: int | None = None
+    inpaint_model: str | None = None
+    font_family: str | None = None
     png_bytes: bytes | None = None
 
 
@@ -125,6 +127,8 @@ class JobManager:
                         job.png_bytes = result.png_bytes
                         job.detected_source_lang = result.detected_source_lang
                         job.text_block_count = result.text_block_count
+                        job.inpaint_model = result.inpaint_model
+                        job.font_family = result.font_family
                         job.updated_at = _utc_now_iso()
                         job.updated_monotonic = time.monotonic()
             finally:

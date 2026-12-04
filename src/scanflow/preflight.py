@@ -6,8 +6,9 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from .config import Config
+from .rendering.fonts import FONT_CATALOG
 from .translation import load_translator
-from .utils.download import get_models_dir
+from .utils.paths import get_model_path, get_models_dir
 
 REQUIRED_FONTS = ("Noto Sans", "Noto Naskh Arabic")
 
@@ -131,15 +132,21 @@ def check_fonts() -> list[CheckResult]:
                 lower = {f.lower() for f in qt_families}
                 found_qt = font.lower() in lower
 
-        if found_fc is True or found_qt is True:
-            source = "fc-list" if found_fc is True else "Qt font database"
+        spec = FONT_CATALOG.get(font)
+        cached_font = bool(spec and get_model_path("fonts", spec.filename).exists())
+        if cached_font or found_fc is True or found_qt is True:
+            source = (
+                "cached in MODEL_DIR/fonts"
+                if cached_font
+                else ("fc-list" if found_fc is True else "Qt font database")
+            )
             results.append(_status_ok(f"Font '{font}'", f"found ({source})"))
         elif found_fc is False or found_qt is False:
             via = " via fc-list" if found_fc is False else ""
             results.append(
                 _status_warn(
                     f"Font '{font}'",
-                    f"not found{via}; install fonts-noto-core (rendering may use fallback glyphs)",
+                    f"not found{via}; will auto-download into MODEL_DIR/fonts on first render (or install fonts-noto-core)",
                 )
             )
         else:

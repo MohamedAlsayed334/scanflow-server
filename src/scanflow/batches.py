@@ -92,6 +92,8 @@ class _BatchWorkItem:
     ocr_retry: bool | None = None
     allow_v2_languages: bool = True
     glossary: dict[str, str] | None = None
+    inpaint_model: str | None = None
+    font_family: str | None = None
 
 
 def _utc_now_iso() -> str:
@@ -301,6 +303,8 @@ class BatchManager:
                             ocr_retry=item.ocr_retry,
                             allow_v2_languages=item.allow_v2_languages,
                             glossary=item.glossary,
+                            inpaint_model=item.inpaint_model,
+                            font_family=item.font_family,
                         )
                     )
             except InvalidPageError as exc:
@@ -378,6 +382,8 @@ class BatchManager:
         ocr_retry: bool | None = None,
         allow_v2_languages: bool = True,
         glossary: dict[str, str] | None = None,
+        inpaint_model: str | None = None,
+        font_family: str | None = None,
     ) -> BatchRecord:
         """Enqueue a multi-Page batch for strictly sequential processing."""
         if not pages:
@@ -420,6 +426,8 @@ class BatchManager:
                     ocr_retry=ocr_retry,
                     allow_v2_languages=allow_v2_languages,
                     glossary=glossary,
+                    inpaint_model=inpaint_model,
+                    font_family=font_family,
                 )
             )
             return self._snapshot(record)

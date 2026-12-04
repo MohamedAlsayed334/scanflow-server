@@ -18,9 +18,9 @@ flowchart TD
     G --> F
     F --> H["OCR each Text block with the Script-routed engine"]
     H --> I["Translate non-empty source text with the configured Translator"]
-    I --> J["Generate text masks and erase original glyphs with LaMa"]
-    J --> K["Render translated text with offscreen Qt"]
-    K --> L["Encode PNG and return it with Source language and Text block count headers"]
+    I --> J["Generate text masks and erase original glyphs with AOT (default) or LaMa"]
+    J --> K["Auto-install requested font if missing and render text with offscreen Qt"]
+    K --> L["Encode PNG and return it with Source language, Text block count, model, and font headers"]
 ```
 
 ## Stage-by-stage walkthrough
@@ -82,20 +82,24 @@ the Page. The provider is closed after the call when it exposes `close()`.
 
 `pipeline/inpainting_stage.py` builds a mask from the Text blocks' text and translation geometry,
 then calls `inpainting/handler.py`. The handler first attempts fast colour-based cleanup for Bubble
-interiors. If residual mask pixels remain, it loads the LaMa ONNX model
-(`inpainting/lama.py`, `lama-manga-dynamic.onnx`) and inpaints either merged patches or the full
-image based on an estimated cost comparison. Mask merging lives in `inpainting/boxes.py`, the model
-interface in `inpainting/base.py`, and the small config/strategy types in `inpainting/schema.py`.
+interiors. If residual mask pixels remain, it loads the selected inpainting ONNX model—`AOT`
+(`inpainting/aot.py`, `aot.onnx`, ~23 MB default) or `LaMa` (`inpainting/lama.py`,
+`lama-manga-dynamic.onnx`, ~197 MB)—and inpaints either merged patches or the full image based on an
+estimated cost comparison. Mask merging lives in `inpainting/boxes.py`, the model interface in
+`inpainting/base.py`, and the small config/strategy types in `inpainting/schema.py`.
 
-The LaMa session is created for this stage only and is closed in the stage's `finally` block before
-rendering begins.
+The inpainting session is created for this stage only and is closed in the stage's `finally` block
+before rendering begins.
 
 ### 6. Rendering
 
-`rendering/compositor.py` renders translated text onto the cleaned Page with offscreen Qt. It
-selects fonts (`Noto Naskh Arabic` for Arabic, otherwise the requested/default family), wraps text
-inside each Text block, fits the font size, handles rotation and vertical CJK layout, applies
-outlines, and uses right-to-left layout for Arabic. The result is encoded as an RGB PNG.
+`rendering/compositor.py` renders translated text onto the cleaned Page with offscreen Qt.
+`rendering/fonts.py` resolves `font_family` (`auto` picks `Noto Naskh Arabic` for Arabic or
+`Noto Sans` for Latin, or an explicit preset/custom family) and, when `AUTO_INSTALL_FONTS=true`,
+downloads and registers missing `.ttf` files into `$MODEL_DIR/fonts` via
+`QFontDatabase.addApplicationFont`. The compositor then wraps text inside each Text block, fits the
+font size, handles rotation and vertical CJK layout, applies outlines, and uses right-to-left
+layout for Arabic. The result is encoded as an RGB PNG.
 
 The renderer is closed in a `finally` block; the shared `QApplication` remains available across
 requests because creating it per request is expensive and it does not hold model weights.
@@ -126,10 +130,26 @@ weights download lazily into `MODEL_DIR`, and each stage initializes its session
 
 ## Package and directory map
 
+### Why `src/scanflow/` + top-level `public/`?
+
+`scanflow-server` follows the standard Python **`src` packaging layout** (`[tool.hatch.build.targets.wheel] packages = ["src/scanflow"]` in `pyproject.toml`):
+
+1. **Import safety (`src/scanflow/`):** Keeping Python package source under `src/` prevents accidental editable/local directory shadowing when running `pytest` or CLI tools from the repo root, ensuring tests validate the installed package rather than loose root modules. `scanflow` is the Python import namespace (`from scanflow.app import create_app`).
+2. **Static web UI separation (`public/`):** Browser assets (`public/index.html`, `public/styles.css`, `public/app.js`) live at the repository root alongside `docs/`, `tests/`, and `models/` instead of mixed into Python source packages, keeping backend Python code cleanly separated from frontend HTML/CSS/JS while FastAPI mounts `public/` at `/` and `/static`.
+
 ```text
+public/                      Built-in Admin Studio HTML/CSS/JS served at / and /admin
+├── index.html               Token login, Translation Studio, Integration guide, Diagnostics
+├── styles.css
+└── app.js
+
 src/scanflow/
 ├── __init__.py              Package version
-├── app.py                   FastAPI app, /health and /translate-image
+├── app.py                   FastAPI app, CORS, Admin Studio routes, /v1 and /v2 APIs
+├── preflight.py             Startup/CLI environment & font checks
+├── jobs.py                  Single-Page async job queue (/v2/jobs)
+├── batches.py               Multi-Page / .zip / .cbz batch processor (/v2/batches)
+├── client_cli.py            scanflow-translate CLI client
 ├── config.py                Config.from_env() and .env file loading
 ├── main.py                  scanflow-server CLI and uvicorn launcher
 ├── languages.py             Public Source and target language sets
@@ -159,12 +179,14 @@ src/scanflow/
 │   ├── openai_adapter.py    Default OpenAI-compatible provider
 │   └── stub.py              Deterministic offline provider
 ├── inpainting/
-│   ├── handler.py           Mask cleanup, patch/full-image selection, inpainting
+│   ├── handler.py           Mask cleanup, patch/full-image selection, AOT/LaMa switch
 │   ├── boxes.py             Overlapping-box merge helpers
-│   ├── lama.py              LaMa ONNX wrapper
+│   ├── aot.py               AOT ONNX wrapper (default, ~23 MB)
+│   ├── lama.py              LaMa ONNX wrapper (~197 MB)
 │   ├── base.py              InpaintModel base and high-resolution strategies
 │   └── schema.py            Inpainting config and HDStrategy enum
 ├── rendering/
+│   ├── fonts.py             Auto-installed Noto/Arabic font catalog and QFontDatabase registry
 │   ├── compositor.py        Stage entry point, font choice, PNG encoding
 │   ├── render.py            Bubble-aware wrapping and layout helpers
 │   ├── save_renderer.py     Offscreen Qt image renderer

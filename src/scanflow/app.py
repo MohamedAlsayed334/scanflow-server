@@ -4,11 +4,14 @@ import hmac
 from contextlib import suppress
 from io import BytesIO
 import json
+from pathlib import Path
 import threading
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
@@ -23,6 +26,7 @@ from .detection.page_detection import (
     SUPPORTED_PAGE_FORMATS,
     InvalidPageError,
 )
+from .inpainting import SUPPORTED_INPAINT_MODELS
 from .jobs import JobManager, JobQueueFullError, JobRecord
 from .languages import (
     SUPPORTED_SOURCE_LANGS,
@@ -35,6 +39,7 @@ from .pipeline.translation_pipeline import (
     TranslationPipelineError,
     TranslationRequest,
 )
+from .rendering.fonts import list_font_presets
 from .translation import load_translator
 
 
@@ -183,14 +188,18 @@ async def _parse_translation_request(
     allow_v2_languages: bool = False,
     ocr_retry: bool | None = None,
     glossary_raw: str | None = None,
+    inpaint_model: str | None = None,
+    font_family: str | None = None,
 ) -> TranslationRequest:
     """Validate multipart fields and Page upload before running or queueing."""
     allowed_targets = V2_SUPPORTED_TARGET_LANGS if allow_v2_languages else SUPPORTED_TARGET_LANGS
     allowed_sources = V2_SUPPORTED_SOURCE_LANGS if allow_v2_languages else SUPPORTED_SOURCE_LANGS
+    clean_inpaint = inpaint_model.strip().lower() if inpaint_model else None
     if (
         file is None
         or target_lang not in allowed_targets
         or (source_lang is not None and source_lang not in allowed_sources)
+        or (clean_inpaint is not None and clean_inpaint not in SUPPORTED_INPAINT_MODELS)
     ):
         raise HTTPException(status_code=400, detail="invalid Page translation request")
 
@@ -207,6 +216,8 @@ async def _parse_translation_request(
         ocr_retry=ocr_retry,
         allow_v2_languages=allow_v2_languages,
         glossary=glossary,
+        inpaint_model=clean_inpaint,
+        font_family=(font_family or "").strip() or None,
     )
 
 
@@ -249,6 +260,19 @@ def _batch_status_response(batch: BatchRecord) -> BatchStatusResponse:
         ],
         result_url=f"/v2/batches/{batch.batch_id}/result" if has_archive else None,
     )
+
+
+_PUBLIC_DIR_CANDIDATES = (
+    Path(__file__).resolve().parents[2] / "public",
+    Path.cwd() / "public",
+)
+
+
+def _resolve_public_dir() -> Path | None:
+    for candidate in _PUBLIC_DIR_CANDIDATES:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
 
 
 def create_app(
@@ -309,6 +333,60 @@ def create_app(
     app.state.pipeline = active_pipeline
     app.state.job_manager = active_jobs
     app.state.batch_manager = active_batches
+
+    if settings.cors_allow_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.cors_allow_origins),
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=[
+                "X-Detected-Source-Lang",
+                "X-Text-Block-Count",
+                "X-Inpaint-Model",
+                "X-Font-Family",
+                "X-Completed-Pages",
+                "X-Failed-Pages",
+                "Content-Disposition",
+            ],
+        )
+
+    public_dir = _resolve_public_dir()
+    if public_dir is not None:
+        app.mount("/static", StaticFiles(directory=str(public_dir)), name="static")
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/admin", include_in_schema=False)
+        def admin_ui() -> FileResponse:
+            return FileResponse(public_dir / "index.html")
+
+    @app.get(
+        "/v2/info",
+        summary="Report server capabilities, models, languages, and font presets",
+    )
+    def server_info() -> dict[str, object]:
+        return {
+            "version": "0.1.0",
+            "auth_required": settings.api_token is not None,
+            "default_inpaint_model": settings.inpaint_model,
+            "inpaint_models": sorted(SUPPORTED_INPAINT_MODELS),
+            "v1_source_languages": sorted(SUPPORTED_SOURCE_LANGS),
+            "v1_target_languages": sorted(SUPPORTED_TARGET_LANGS),
+            "v2_source_languages": sorted(V2_SUPPORTED_SOURCE_LANGS),
+            "v2_target_languages": sorted(V2_SUPPORTED_TARGET_LANGS),
+            "auto_install_fonts": settings.auto_install_fonts,
+            "font_presets": list_font_presets(),
+            "cors_allow_origins": list(settings.cors_allow_origins),
+        }
+
+    @app.get(
+        "/v2/auth/verify",
+        summary="Verify API token for the Admin UI",
+        responses={401: {"description": "Missing or invalid API token."}},
+    )
+    def verify_auth(_: None = Depends(_require_api_token)) -> dict[str, bool]:
+        return {"authenticated": True}
 
     @app.get(
         "/health",
@@ -376,6 +454,14 @@ def create_app(
             default=None,
             description="Optional Script or context hint for the translator.",
         ),
+        inpaint_model: str | None = Form(
+            default=None,
+            description="Inpainting model ('aot' for low RAM or 'lama'). Defaults to INPAINT_MODEL.",
+        ),
+        font_family: str | None = Form(
+            default=None,
+            description="Optional Qt font family (or 'auto') used when rendering translated text.",
+        ),
     ) -> Response:
         request = await _parse_translation_request(
             file=file,
@@ -383,6 +469,8 @@ def create_app(
             source_lang=source_lang,
             extra_context=extra_context,
             max_upload_bytes=settings.max_upload_bytes,
+            inpaint_model=inpaint_model,
+            font_family=font_family,
         )
         try:
             result = active_pipeline.translate(request)
@@ -391,13 +479,18 @@ def create_app(
         except TranslationPipelineError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+        headers = {
+            "X-Detected-Source-Lang": result.detected_source_lang,
+            "X-Text-Block-Count": str(result.text_block_count),
+        }
+        if result.inpaint_model:
+            headers["X-Inpaint-Model"] = result.inpaint_model
+        if result.font_family:
+            headers["X-Font-Family"] = result.font_family
         return Response(
             content=result.png_bytes,
             media_type="image/png",
-            headers={
-                "X-Detected-Source-Lang": result.detected_source_lang,
-                "X-Text-Block-Count": str(result.text_block_count),
-            },
+            headers=headers,
         )
 
     @app.post(
@@ -433,6 +526,14 @@ def create_app(
             default=None,
             description="Optional JSON object mapping source terms to preferred translations.",
         ),
+        inpaint_model: str | None = Form(
+            default=None,
+            description="Inpainting model ('aot' for low RAM or 'lama'). Defaults to INPAINT_MODEL.",
+        ),
+        font_family: str | None = Form(
+            default=None,
+            description="Optional Qt font family (or 'auto') used when rendering translated text.",
+        ),
     ) -> JobSubmittedResponse:
         request = await _parse_translation_request(
             file=file,
@@ -443,6 +544,8 @@ def create_app(
             allow_v2_languages=True,
             ocr_retry=ocr_retry,
             glossary_raw=glossary,
+            inpaint_model=inpaint_model,
+            font_family=font_family,
         )
         try:
             job = active_jobs.submit(request)
@@ -509,13 +612,18 @@ def create_app(
             )
         if job.png_bytes is None:
             raise HTTPException(status_code=500, detail="completed job result is unavailable")
+        result_headers = {
+            "X-Detected-Source-Lang": job.detected_source_lang or "",
+            "X-Text-Block-Count": str(job.text_block_count or 0),
+        }
+        if job.inpaint_model:
+            result_headers["X-Inpaint-Model"] = job.inpaint_model
+        if job.font_family:
+            result_headers["X-Font-Family"] = job.font_family
         return Response(
             content=job.png_bytes,
             media_type="image/png",
-            headers={
-                "X-Detected-Source-Lang": job.detected_source_lang or "",
-                "X-Text-Block-Count": str(job.text_block_count or 0),
-            },
+            headers=result_headers,
         )
 
     @app.delete(
@@ -579,14 +687,25 @@ def create_app(
             default=None,
             description="Optional JSON object mapping source terms to preferred translations.",
         ),
+        inpaint_model: str | None = Form(
+            default=None,
+            description="Inpainting model ('aot' for low RAM or 'lama'). Defaults to INPAINT_MODEL.",
+        ),
+        font_family: str | None = Form(
+            default=None,
+            description="Optional Qt font family (or 'auto') used when rendering translated text.",
+        ),
     ) -> BatchSubmittedResponse:
+        clean_inpaint = inpaint_model.strip().lower() if inpaint_model else None
         if (
             target_lang not in V2_SUPPORTED_TARGET_LANGS
             or (source_lang is not None and source_lang not in V2_SUPPORTED_SOURCE_LANGS)
             or output_format not in {"zip", "cbz"}
+            or (clean_inpaint is not None and clean_inpaint not in SUPPORTED_INPAINT_MODELS)
         ):
             raise HTTPException(status_code=400, detail="invalid batch translation request")
         parsed_glossary = _parse_glossary_json(glossary)
+        clean_font = (font_family or "").strip() or None
 
         upload_files = [f for f in (files or []) if f is not None]
         if (bool(upload_files) and archive is not None) or (not upload_files and archive is None):
@@ -637,6 +756,8 @@ def create_app(
                 ocr_retry=ocr_retry,
                 allow_v2_languages=True,
                 glossary=parsed_glossary,
+                inpaint_model=clean_inpaint,
+                font_family=clean_font,
             )
         except JobQueueFullError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

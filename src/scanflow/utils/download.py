@@ -59,6 +59,7 @@ def calculate_md5_checksum(file_path: str) -> str:
 class ModelID(Enum):
     MANGA_OCR_MOBILE_ONNX = "manga-ocr-mobile-onnx"
     MANGA_OCR_INT8_ONNX = "manga-ocr-int8-onnx"
+    AOT_ONNX = "aot-onnx"
     LAMA_ONNX = "lama-manga-dynamic"
     RTDETR_INT8_ONNX = "rtdetr-int8-onnx"
 
@@ -372,6 +373,17 @@ def _register_defaults():
                 "5cb5c5586d98a2f331d9f8828e4586479b0611bfba5d8c3b6dadffc84d6a36a3",
             ],
             save_dir=os.path.join("ocr", "manga-ocr-base-onnx"),
+        )
+    )
+
+    # Inpainting: AOT ONNX (compact, low-memory model)
+    ModelDownloader.register(
+        ModelSpec(
+            id=ModelID.AOT_ONNX,
+            url="https://huggingface.co/ogkalu/aot-inpainting/resolve/main/",
+            files=["aot.onnx"],
+            sha256=["ffd39ed8e2a275869d3b49180d030f0d8b8b9c2c20ed0e099ecd207201f0eada"],
+            save_dir="inpainting",
         )
     )
 

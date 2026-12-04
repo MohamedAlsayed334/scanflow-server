@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFontDatabase
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
+from .fonts import DEFAULT_FONTS_BY_TARGET, resolve_font_family
 from .render import (
     get_best_render_area,
     is_vertical_block,
@@ -41,26 +42,7 @@ _LAYOUT_TARGET_NAMES = {
     "de": "German",
     "es": "Spanish",
 }
-_PREFERRED_FONTS = {
-    "ar": ("Noto Naskh Arabic",),
-    "zh": (
-        "Noto Sans CJK SC",
-        "Noto Sans CJK JP",
-        "Noto Serif CJK SC",
-        "WenQuanYi Micro Hei",
-    ),
-    "ja": (
-        "Noto Sans CJK JP",
-        "Noto Sans CJK SC",
-        "Noto Serif CJK JP",
-        "WenQuanYi Micro Hei",
-    ),
-    "ko": (
-        "Noto Sans CJK KR",
-        "Noto Sans CJK SC",
-        "WenQuanYi Micro Hei",
-    ),
-}
+_PREFERRED_FONTS = DEFAULT_FONTS_BY_TARGET
 
 # Internal test hook: isolated vertical-CJK layout tests force ``zh`` without
 # adding it to the public request API.  Never set this from request handling.
@@ -85,6 +67,7 @@ class RenderedPage:
 
     png_bytes: bytes
     text_blocks: tuple[RenderedTextBlock, ...] = ()
+    font_family: str = ""
 
     @property
     def text_block_count(self) -> int:
@@ -142,14 +125,8 @@ def _optional_qcolor(value, default: str | None) -> QColor | None:
     return color if color.isValid() else None
 
 
-def _font_family_for_target(layout_code: str, requested: str) -> str:
-    if requested.strip():
-        return requested
-    installed = set(QFontDatabase.families())
-    for family in _PREFERRED_FONTS.get(layout_code, ()):
-        if family in installed:
-            return family
-    return ""
+def _font_family_for_target(layout_code: str, requested: str, *, auto_install: bool = False) -> str:
+    return resolve_font_family(layout_code, requested, auto_install=auto_install)
 
 
 def _clamp_xyxy(xyxy, page: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -183,6 +160,7 @@ def render_translation(
     target_lang: str,
     allow_v2_targets: bool = False,
     font_family: str = "",
+    auto_install_fonts: bool = False,
     outline_color: str | None = "#FFFFFF",
     outline_width: float = 1.0,
     max_font_size: int = 40,
@@ -204,7 +182,7 @@ def render_translation(
         Qt.LayoutDirection.RightToLeft if layout_code == "ar" else Qt.LayoutDirection.LeftToRight
     )
     _ensure_qapplication()
-    font_family = _font_family_for_target(layout_code, font_family)
+    font_family = _font_family_for_target(layout_code, font_family, auto_install=auto_install_fonts)
 
     page = _validate_page(page_rgb)
     prepared = _renderable_blocks(text_blocks)
@@ -292,4 +270,8 @@ def render_translation(
 
     buffer = io.BytesIO()
     Image.fromarray(final_rgb, mode="RGB").save(buffer, format="PNG")
-    return RenderedPage(png_bytes=buffer.getvalue(), text_blocks=tuple(rendered))
+    return RenderedPage(
+        png_bytes=buffer.getvalue(),
+        text_blocks=tuple(rendered),
+        font_family=font_family,
+    )

@@ -1,12 +1,43 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 
 import httpx
 
 from ..config import Config
 from .protocol import TranslationError, Translator
+
+_LANGUAGE_NAMES = {
+    "en": "English",
+    "ar": "Arabic",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "ru": "Russian",
+    "fr": "French",
+    "de": "German",
+    "es": "Spanish",
+}
+
+_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE)
+
+
+def _parse_json_array(content: str) -> object:
+    """Parse a JSON array from LLM output, tolerating markdown code fences."""
+    cleaned = content.strip()
+    fence_match = _FENCE_RE.match(cleaned)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        start = cleaned.find("[")
+        end = cleaned.rfind("]")
+        if start != -1 and end > start:
+            return json.loads(cleaned[start : end + 1])
+        raise
 
 
 class OpenAICompatibleTranslator:
@@ -44,7 +75,11 @@ class OpenAICompatibleTranslator:
         ]
         if source_lang:
             lines.append(f"The source language is {source_lang}.")
+            if source_lang in _LANGUAGE_NAMES:
+                lines.append(f"Source language name: {_LANGUAGE_NAMES[source_lang]}.")
         lines.append(f"Translate into {target_lang}.")
+        if target_lang in _LANGUAGE_NAMES:
+            lines.append(f"Target language name: {_LANGUAGE_NAMES[target_lang]}.")
         if extra_context:
             lines.append("Additional context from the caller (do not render it):")
             lines.append(extra_context)
@@ -66,7 +101,7 @@ class OpenAICompatibleTranslator:
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
-            translations = json.loads(content)
+            translations = _parse_json_array(content)
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise TranslationError("translation provider returned an invalid response") from exc
 

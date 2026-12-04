@@ -44,6 +44,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional context hint passed to the translator (not rendered).",
     )
     parser.add_argument(
+        "--inpaint-model",
+        choices=["aot", "lama"],
+        default=None,
+        help="Inpainting model ('aot' for low RAM or 'lama'). Uses server default if omitted.",
+    )
+    parser.add_argument(
+        "--font-family",
+        default=None,
+        help="Optional font family (e.g. 'Noto Naskh Arabic', 'Cairo', 'Noto Sans', or 'auto').",
+    )
+    parser.add_argument(
         "--output",
         "-o",
         type=Path,
@@ -109,6 +120,8 @@ def translate_file(
     url: str = "http://127.0.0.1:8000",
     token: str | None = None,
     timeout: float = 180.0,
+    inpaint_model: str | None = None,
+    font_family: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, str | int | Path]:
     """Send a Page to the server and write the translated PNG.
@@ -132,6 +145,10 @@ def translate_file(
         data["source_lang"] = source_lang
     if extra_context is not None:
         data["extra_context"] = extra_context
+    if inpaint_model is not None:
+        data["inpaint_model"] = inpaint_model
+    if font_family is not None:
+        data["font_family"] = font_family
 
     with input_path.open("rb") as fh:
         files = {"file": (input_path.name, fh, "application/octet-stream")}
@@ -187,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             url=url,
             token=token,
             timeout=args.timeout,
+            inpaint_model=args.inpaint_model,
+            font_family=args.font_family,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

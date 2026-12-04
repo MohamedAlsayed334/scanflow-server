@@ -62,6 +62,8 @@ class TranslationRequest:
     ocr_retry: bool | None = None
     allow_v2_languages: bool = False
     glossary: Mapping[str, str] | None = None
+    inpaint_model: str | None = None
+    font_family: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,8 @@ class TranslationResult:
     png_bytes: bytes
     detected_source_lang: str
     text_block_count: int
+    inpaint_model: str = ""
+    font_family: str = ""
 
 
 class PreparePageStage(Protocol):
@@ -353,6 +357,11 @@ class TranslationPipeline:
             block.translation = (translation or "").strip()
             block.target_lang = request.target_lang
 
+        chosen_inpaint_model = request.inpaint_model or self.config.inpaint_model
+        erase_extra = _filter_supported_kwargs(
+            self.stages.erase,
+            {"inpaint_model": chosen_inpaint_model},
+        )
         cleaned_page = self._run_model_stage(
             "inpainting",
             self.stages.erase,
@@ -360,10 +369,15 @@ class TranslationPipeline:
             cancelled,
             prepared.page,
             prepared.text_blocks,
+            **erase_extra,
         )
         render_extra = _filter_supported_kwargs(
             self.stages.render,
-            {"allow_v2_targets": request.allow_v2_languages},
+            {
+                "allow_v2_targets": request.allow_v2_languages,
+                "font_family": request.font_family or "",
+                "auto_install_fonts": self.config.auto_install_fonts,
+            },
         )
         rendered_page = self._run_model_stage(
             "rendering",
@@ -380,6 +394,8 @@ class TranslationPipeline:
             png_bytes=rendered_page.png_bytes,
             detected_source_lang=prepared.detected_source_lang,
             text_block_count=rendered_page.text_block_count,
+            inpaint_model=chosen_inpaint_model,
+            font_family=getattr(rendered_page, "font_family", "") or (request.font_family or ""),
         )
 
     def translate(self, request: TranslationRequest) -> TranslationResult:
