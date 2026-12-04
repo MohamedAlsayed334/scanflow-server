@@ -139,13 +139,13 @@ weights download lazily into `MODEL_DIR`, and each stage initializes its session
 
 ```text
 public/                      Built-in Admin Studio HTML/CSS/JS served at / and /admin
-├── index.html               Token login, Translation Studio, Integration guide, Diagnostics
-├── styles.css
-└── app.js
+├── index.html               Admin-password login, sidebar, Studio, Endpoint explorer, Docs, Settings
+├── styles.css               Sidebar layout, cards, forms, responsive breakpoints
+└── app.js                   Session-aware API client, request runner, snippets, diagnostics
 
 src/scanflow/
 ├── __init__.py              Package version
-├── app.py                   FastAPI app, CORS, Admin Studio routes, /v1 and /v2 APIs
+├── app.py                   FastAPI app, CORS, admin session auth, /v1 and /v2 APIs
 ├── preflight.py             Startup/CLI environment & font checks
 ├── jobs.py                  Single-Page async job queue (/v2/jobs)
 ├── batches.py               Multi-Page / .zip / .cbz batch processor (/v2/batches)

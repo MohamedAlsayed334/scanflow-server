@@ -80,6 +80,8 @@ class Config:
     request_timeout_seconds: float
     max_upload_bytes: int
     api_token: str | None = None
+    admin_password: str | None = None
+    admin_session_ttl_seconds: float = 43200.0
     job_ttl_seconds: float = 3600.0
     max_queued_jobs: int = 32
     max_batch_pages: int = 50
@@ -95,6 +97,7 @@ class Config:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         api_key = os.environ.get("OPENAI_API_KEY") or None
         api_token = os.environ.get("API_TOKEN") or None
+        admin_password = os.environ.get("ADMIN_PASSWORD") or None
         inpaint_model = (os.environ.get("INPAINT_MODEL") or "aot").strip().lower()
         if inpaint_model not in {"aot", "lama"}:
             raise ValueError(f"Unsupported INPAINT_MODEL: {inpaint_model!r}")
@@ -108,6 +111,8 @@ class Config:
             request_timeout_seconds=_float_env("REQUEST_TIMEOUT_SECONDS", 120.0),
             max_upload_bytes=_int_env("MAX_UPLOAD_BYTES", 20 * 1024 * 1024),
             api_token=api_token,
+            admin_password=admin_password,
+            admin_session_ttl_seconds=_float_env("ADMIN_SESSION_TTL_SECONDS", 43200.0),
             job_ttl_seconds=_float_env("JOB_TTL_SECONDS", 3600.0),
             max_queued_jobs=_int_env("MAX_QUEUED_JOBS", 32),
             max_batch_pages=_int_env("MAX_BATCH_PAGES", 50),

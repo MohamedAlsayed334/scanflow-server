@@ -10,3 +10,4 @@ models/
 build/
 dist/
 *.egg-info/
+opencode.json

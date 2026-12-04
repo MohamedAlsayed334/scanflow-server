@@ -31,6 +31,8 @@ immediately and reports the stub provider as configured.
 ```bash
 cp .env.example .env
 # Edit .env and set OPENAI_API_KEY to a real key.
+# For the built-in Admin Studio, also set ADMIN_PASSWORD (console login) and
+# API_TOKEN (programmatic requests).
 uv sync
 uv run scanflow-server
 ```
@@ -52,8 +54,15 @@ volume. The API key is supplied at run time, never baked into the image.
 
 ```bash
 docker build -t scanflow-server .
-docker run --rm -p 8000:8000 -e OPENAI_API_KEY -v "$PWD/models:/models" scanflow-server
+docker run --rm -p 8000:8000 \
+  -e OPENAI_API_KEY \
+  -e ADMIN_PASSWORD \
+  -e API_TOKEN \
+  -v "$PWD/models:/models" scanflow-server
 ```
+
+`ADMIN_PASSWORD` and `API_TOKEN` are optional at runtime, but set both for a public deployment:
+the first unlocks the Admin Studio, the second authenticates API requests.
 
 ## Pre-flight check
 
@@ -149,6 +158,26 @@ Open the Admin Studio UI at [http://127.0.0.1:8000/](http://127.0.0.1:8000/) (or
 raw Swagger UI at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). The raw OpenAPI document
 is served at `http://127.0.0.1:8000/openapi.json`.
 
+## Admin Studio: two separate credentials
+
+The console uses **two independent secrets**:
+
+| Secret | Unlocks | Used by |
+|---|---|---|
+| `ADMIN_PASSWORD` | The Admin Studio login at `/` and `/admin` | You, in the browser |
+| `API_TOKEN` | Translation endpoints (`/translate-image`, `/v2/jobs*`, `/v2/batches*`) | Your frontend backend, scripts, `curl` |
+
+Signing in with `ADMIN_PASSWORD` creates a signed `HttpOnly` session cookie. The console then calls
+API routes with that session, so you never paste `API_TOKEN` into the browser. External clients keep
+using `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`.
+
+If `ADMIN_PASSWORD` is unset, the console falls back to `API_TOKEN` for login. If both are unset,
+the console and API are open (local development only). Set both for any public deployment.
+
+The redesigned console includes a sidebar, Translation Studio, endpoint explorer, request runner,
+frontend integration snippets, readable API docs, diagnostics, and an Auth & Token panel. See
+[docs/admin-studio.md](docs/admin-studio.md) for a full walkthrough.
+
 ## Auto-installed fonts (Arabic & Latin)
 
 By default (`AUTO_INSTALL_FONTS=true`), `scanflow-server` automatically downloads and registers
@@ -162,6 +191,7 @@ Debian/Ubuntu) remain optional if you disable `AUTO_INSTALL_FONTS=false`.
 | Document | What it covers |
 |---|---|
 | [docs/server-manual.md](docs/server-manual.md) | Installation, every CLI flag and environment variable, model cache, providers, troubleshooting |
+| [docs/admin-studio.md](docs/admin-studio.md) | Admin login vs API token, sidebar tour, request runner, frontend setup |
 | [docs/api-reference.md](docs/api-reference.md) | HTTP contract, Admin Studio routes, headers, errors, and `curl` / Python / JavaScript clients |
 | [docs/architecture.md](docs/architecture.md) | Pipeline diagram, `src/scanflow/` package layout rationale, stage-by-stage walkthrough |
 | [docs/scanflow-translation-review.md](docs/scanflow-translation-review.md) | Audit of `backend/scanflow` translation bugs and server hardening |

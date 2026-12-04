@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 from contextlib import suppress
 from io import BytesIO
 import json
 from pathlib import Path
+import secrets
 import threading
+import time
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Security, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -123,6 +127,18 @@ class BatchDeleteResponse(BaseModel):
 
     batch_id: str
     status: str
+
+
+class AdminLoginRequest(BaseModel):
+    """Password submitted to the internal Admin Studio login form."""
+
+    password: str = ""
+
+
+class AdminTokenVerifyRequest(BaseModel):
+    """Candidate API token submitted from the Admin Studio Settings panel."""
+
+    token: str = ""
 
 
 def _provider_is_configured(config: Config) -> bool:
@@ -301,10 +317,104 @@ def create_app(
     bearer_scheme = HTTPBearer(auto_error=False)
     api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
+    # The Admin Studio has its own login password (ADMIN_PASSWORD) and a signed,
+    # HttpOnly session cookie. The public translation API keeps using API_TOKEN;
+    # a valid admin session is also accepted on API routes so the Studio works
+    # without pasting the API token into the browser.
+    admin_cookie_name = "scanflow_admin_session"
+    admin_login_expected = settings.admin_password or settings.api_token
+    admin_signing_key = hashlib.sha256(
+        (
+            "scanflow-admin-session|"
+            + (settings.admin_password or settings.api_token or secrets.token_hex(32))
+        ).encode("utf-8")
+    ).digest()
+
+    def _secrets_match(provided: str, expected: str) -> bool:
+        return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+    def _issue_admin_session() -> str:
+        expires_at = int(time.time() + settings.admin_session_ttl_seconds)
+        payload = (
+            base64.urlsafe_b64encode(
+                json.dumps({"sub": "admin", "exp": expires_at}).encode("utf-8")
+            )
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        signature = hmac.new(
+            admin_signing_key, payload.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        return f"{payload}.{signature}"
+
+    def _admin_session_is_valid(request: Request) -> bool:
+        raw = request.cookies.get(admin_cookie_name)
+        if not raw:
+            return False
+        try:
+            payload, signature = raw.split(".", 1)
+        except ValueError:
+            return False
+        expected = hmac.new(
+            admin_signing_key, payload.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            return False
+        try:
+            padded = payload + "=" * (-len(payload) % 4)
+            data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+            expires_at = int(data.get("exp") or 0)
+        except (ValueError, TypeError):
+            return False
+        return data.get("sub") == "admin" and expires_at > time.time()
+
+    def _require_admin_session(request: Request) -> None:
+        if not _admin_session_is_valid(request):
+            raise HTTPException(
+                status_code=401,
+                detail="admin session required",
+                headers={"WWW-Authenticate": "AdminSession"},
+            )
+
+    def _admin_login_mode() -> str:
+        if settings.admin_password is not None:
+            return "admin_password"
+        if settings.api_token is not None:
+            return "api_token"
+        return "open"
+
+    def _cookie_is_secure(request: Request) -> bool:
+        forwarded = request.headers.get("x-forwarded-proto", "")
+        scheme = forwarded.split(",")[0].strip().lower() or request.url.scheme
+        return scheme == "https"
+
+    def _admin_login_response(request: Request) -> JSONResponse:
+        response = JSONResponse(
+            {
+                "authenticated": True,
+                "login_mode": _admin_login_mode(),
+                "api_token_required": settings.api_token is not None,
+            }
+        )
+        response.set_cookie(
+            admin_cookie_name,
+            _issue_admin_session(),
+            max_age=max(1, int(settings.admin_session_ttl_seconds)),
+            httponly=True,
+            samesite="lax",
+            secure=_cookie_is_secure(request),
+            path="/",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     def _require_api_token(
+        request: Request,
         credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
         api_key: str | None = Security(api_key_header),
     ) -> None:
+        if _admin_session_is_valid(request):
+            return
         if settings.api_token is None:
             return
         provided = None
@@ -312,7 +422,7 @@ def create_app(
             provided = credentials.credentials
         if provided is None and api_key is not None:
             provided = api_key
-        if provided is None or not hmac.compare_digest(provided, settings.api_token):
+        if provided is None or not _secrets_match(provided, settings.api_token):
             raise HTTPException(
                 status_code=401,
                 detail="invalid or missing API token",
@@ -333,6 +443,48 @@ def create_app(
     app.state.pipeline = active_pipeline
     app.state.job_manager = active_jobs
     app.state.batch_manager = active_batches
+
+    @app.post("/admin/login", include_in_schema=False)
+    def admin_login(payload: AdminLoginRequest, request: Request) -> JSONResponse:
+        if admin_login_expected is not None and not _secrets_match(
+            payload.password, admin_login_expected
+        ):
+            raise HTTPException(status_code=401, detail="invalid admin password")
+        return _admin_login_response(request)
+
+    @app.post("/admin/logout", include_in_schema=False)
+    def admin_logout() -> JSONResponse:
+        response = JSONResponse({"authenticated": False})
+        response.delete_cookie(admin_cookie_name, path="/")
+        return response
+
+    @app.get("/admin/session", include_in_schema=False)
+    def admin_session(request: Request) -> dict[str, object]:
+        return {
+            "authenticated": _admin_session_is_valid(request),
+            "login_mode": _admin_login_mode(),
+            "admin_auth_required": admin_login_expected is not None,
+            "api_token_required": settings.api_token is not None,
+            "session_ttl_seconds": settings.admin_session_ttl_seconds,
+        }
+
+    @app.get("/admin/api-token", include_in_schema=False)
+    def admin_api_token(_: None = Depends(_require_admin_session)) -> JSONResponse:
+        return JSONResponse(
+            {
+                "configured": settings.api_token is not None,
+                "api_token": settings.api_token,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/admin/api-token/verify", include_in_schema=False)
+    def admin_verify_api_token(
+        payload: AdminTokenVerifyRequest,
+        _: None = Depends(_require_admin_session),
+    ) -> JSONResponse:
+        valid = settings.api_token is None or _secrets_match(payload.token, settings.api_token)
+        return JSONResponse({"valid": valid}, headers={"Cache-Control": "no-store"})
 
     if settings.cors_allow_origins:
         app.add_middleware(
@@ -369,6 +521,11 @@ def create_app(
         return {
             "version": "0.1.0",
             "auth_required": settings.api_token is not None,
+            "api_token_required": settings.api_token is not None,
+            "admin_auth_required": admin_login_expected is not None,
+            "admin_login_mode": _admin_login_mode(),
+            "admin_session_ttl_seconds": settings.admin_session_ttl_seconds,
+            "provider": settings.translator_provider,
             "default_inpaint_model": settings.inpaint_model,
             "inpaint_models": sorted(SUPPORTED_INPAINT_MODELS),
             "v1_source_languages": sorted(SUPPORTED_SOURCE_LANGS),
@@ -378,6 +535,10 @@ def create_app(
             "auto_install_fonts": settings.auto_install_fonts,
             "font_presets": list_font_presets(),
             "cors_allow_origins": list(settings.cors_allow_origins),
+            "max_upload_bytes": settings.max_upload_bytes,
+            "max_batch_pages": settings.max_batch_pages,
+            "max_batch_bytes": settings.max_batch_bytes,
+            "request_timeout_seconds": settings.request_timeout_seconds,
         }
 
     @app.get(
@@ -386,7 +547,7 @@ def create_app(
         responses={401: {"description": "Missing or invalid API token."}},
     )
     def verify_auth(_: None = Depends(_require_api_token)) -> dict[str, bool]:
-        return {"authenticated": True}
+        return {"authenticated": True, "auth_required": settings.api_token is not None}
 
     @app.get(
         "/health",

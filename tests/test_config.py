@@ -19,6 +19,8 @@ ENV_KEYS = (
     "REQUEST_TIMEOUT_SECONDS",
     "MAX_UPLOAD_BYTES",
     "API_TOKEN",
+    "ADMIN_PASSWORD",
+    "ADMIN_SESSION_TTL_SECONDS",
 )
 
 
@@ -87,6 +89,26 @@ def test_from_env_treats_empty_api_token_as_none(
     monkeypatch.setenv("API_TOKEN", "")
 
     assert Config.from_env().api_token is None
+
+
+def test_from_env_reads_admin_password_and_session_ttl(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-secret")
+    monkeypatch.setenv("ADMIN_SESSION_TTL_SECONDS", "600")
+
+    config = Config.from_env()
+
+    assert config.admin_password == "admin-secret"
+    assert config.admin_session_ttl_seconds == 600.0
+
+
+def test_from_env_treats_empty_admin_password_as_none(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ADMIN_PASSWORD", "")
+
+    assert Config.from_env().admin_password is None
 
 
 @pytest.mark.parametrize(

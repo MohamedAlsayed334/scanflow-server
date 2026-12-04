@@ -199,7 +199,9 @@ These are the exact names, defaults, and meanings read by `src/scanflow/config.p
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | `Config` | Base URL for the default provider. The adapter appends `/chat/completions`. |
 | `OPENAI_MODEL` | `gpt-4o-mini` | `Config` | Model name sent to the chat-completions endpoint. |
 | `OPENAI_API_KEY` | unset / `None` | `Config` | API key for the default provider. An empty value is treated as unset. Required for a healthy default provider. |
-| `API_TOKEN` | unset / `None` | `Config` | Optional bearer/API-key token protecting translation endpoints (`/translate-image`, `/v2/jobs*`, `/v2/batches*`, `/v2/auth/verify`). When set, clients must send `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. An empty value is treated as unset (unauthenticated). `GET /`, `/admin`, `/static/*`, `/health`, `/v2/info`, `/docs`, and `/openapi.json` stay public. |
+| `ADMIN_PASSWORD` | unset / `None` | `Config` | Password for the built-in Admin Studio at `/` and `/admin`. `POST /admin/login` verifies it and sets a signed `HttpOnly` session cookie. If unset, admin login falls back to `API_TOKEN`; if both are unset, the console is open (local development only). An empty value is treated as unset. |
+| `ADMIN_SESSION_TTL_SECONDS` | `43200` (12 h) | `Config` | Lifetime of the Admin Studio session cookie in seconds. |
+| `API_TOKEN` | unset / `None` | `Config` | Optional bearer/API-key token protecting translation endpoints (`/translate-image`, `/v2/jobs*`, `/v2/batches*`, `/v2/auth/verify`). When set, clients must send `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. An empty value is treated as unset (unauthenticated). A valid Admin Studio session cookie is also accepted so the console works without pasting the token. `GET /`, `/admin`, `/static/*`, `/health`, `/v2/info`, `/docs`, and `/openapi.json` stay public. |
 | `REQUEST_TIMEOUT_SECONDS` | `120.0` | `Config` | Hard wall-clock budget for a whole Page translation, also used as the provider HTTP client timeout. |
 | `MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | `Config` | Maximum multipart Page size in bytes. The endpoint reads at most this many bytes plus one. |
 | `JOB_TTL_SECONDS` | `3600.0` | `Config` | Retention time in seconds for completed, failed, or cancelled `/v2/jobs` and `/v2/batches` records before eviction. |
@@ -221,6 +223,35 @@ Notes:
   Trailing slashes are stripped before `/chat/completions` is appended.
 - `MAX_UPLOAD_BYTES` limits encoded upload bytes, not decoded dimensions. The Page's long side is
   independently resized to at most `1600 px` before detection.
+
+## Admin Studio
+
+Open `http://127.0.0.1:8000/` (or `/admin`) after starting the server. The console is a static,
+dependency-free frontend (`public/index.html`, `public/styles.css`, `public/app.js`) served by
+FastAPI.
+
+The console has **two independent credentials**:
+
+- `ADMIN_PASSWORD` — the login form password. It unlocks only the Admin Studio and is exchanged for
+  a signed `HttpOnly` cookie (`ADMIN_SESSION_TTL_SECONDS`, default 12 hours). If unset, login falls
+  back to `API_TOKEN`; if both are unset, the console opens without a password for local use.
+- `API_TOKEN` — the credential for programmatic translation requests. External clients send
+  `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. The console shows this token in
+  **Auth & Token** (reveal/copy/generate/verify) and uses the admin session for its own requests, so
+  the token does not need to be pasted into the browser.
+
+The sidebar includes Overview, Translation Studio, Endpoints (with a live request runner), Frontend
+Integration (Node/Next.js, browser `fetch`, Python, and `curl` snippets), API Docs, Diagnostics, and
+Auth & Token. See [admin-studio.md](admin-studio.md) for a walkthrough.
+
+```bash
+# Example .env
+ADMIN_PASSWORD=replace-with-a-strong-admin-password
+API_TOKEN=replace-with-a-strong-api-token
+ADMIN_SESSION_TTL_SECONDS=43200
+```
+
+Rotate either secret independently by editing `.env` and restarting the server.
 
 ## Model weights and `MODEL_DIR`
 
