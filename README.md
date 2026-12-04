@@ -1,70 +1,99 @@
 # scanflow-server
 
-Standalone, CPU-only service that accepts one comic/manga Page, erases its original text, renders
-the translation in place, and returns a PNG. Terminology follows [GLOSSARY.md](GLOSSARY.md); the
-design decisions are in [plan.md](plan.md) and [ADR-0001](docs/adr/0001-adapt-scanflow.md).
+`scanflow-server` is a standalone, CPU-only HTTP service for comic and manga translation. Send it
+one **Page** image; it detects the **Text blocks**, erases the original text, translates each block,
+renders the translation back onto the Page, and returns a PNG.
 
-## API
+The service is synchronous: one upload in, one translated Page out. Terminology follows
+[GLOSSARY.md](GLOSSARY.md); the design rationale is in [plan.md](plan.md) and
+[ADR-0001](docs/adr/0001-adapt-scanflow.md).
 
-- `GET /health` — reports model and translation provider readiness (`503` when the provider is
-  unconfigured).
-- `POST /translate-image` — multipart `file` (PNG/JPEG/WebP, up to 20 MB, long side resized to
-  ≤1600 px), required `target_lang` (`en` or `ar`), optional `source_lang` (`en`, `zh`, `ja`), and
-  optional `extra_context` (translator context only, never rendered). Returns `image/png` with
-  `X-Detected-Source-Lang` and `X-Text-Block-Count` headers. Invalid input is `400`, no detected
-  text is `422`, and timeouts or translation failures are `504` without a partial image.
+## 5-Minute Quickstart
 
-## Local Python setup (uv)
+Choose one path. Python 3.12 and [`uv`](https://docs.astral.sh/uv/) are required.
 
-Requires Python 3.12. Dependencies are locked in `uv.lock` and installed with `uv`.
+### Path A: Offline / no-API-key test mode
+
+Use the bundled `StubTranslator` to exercise the API without a translation provider.
 
 ```bash
 uv sync
-export OPENAI_API_KEY=your-key        # required by the default OpenAI-compatible provider
-uv run python -m scanflow.main
+uv run scanflow-server --stub
 ```
 
-The entry point is `python -m scanflow.main`, which builds the app from `Config.from_env()` and
-runs uvicorn. By default it listens on `127.0.0.1:8000`. `.env.example` is a template of the
-environment variables below; this service reads real environment variables (it does not load
-`.env` automatically), so export them or use `uv run --env-file .env python -m scanflow.main`.
+The stub only removes the translation-provider requirement. Detection, OCR, inpainting, and
+rendering still load real ONNX weights on the first `POST /translate-image`, downloading them into
+`MODEL_DIR` (default `./models`) if they are not already pre-staged. `GET /health` works
+immediately and reports the stub provider as configured.
 
-Run the test suite with `uv run pytest`.
+### Path B: Real translation mode
 
-## Environment variables
+```bash
+cp .env.example .env
+# Edit .env and set OPENAI_API_KEY to a real key.
+uv sync
+uv run scanflow-server
+```
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `MODEL_DIR` | `./models` | Directory for lazily downloaded ONNX weights; the server creates/loads models here. |
-| `QT_QPA_PLATFORM` | `offscreen` | Qt rendering backend. The config defaults to `offscreen`, and the image sets it explicitly. |
-| `TRANSLATOR_PROVIDER` | `scanflow.translation.openai_adapter.OpenAICompatibleTranslator` | Import path of the translator provider. |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Base URL for the OpenAI-compatible chat-completions endpoint. |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Model name sent to that endpoint. |
-| `OPENAI_API_KEY` | unset | API key for the default provider. Required for `200` from `/health`; never commit it. |
-| `REQUEST_TIMEOUT_SECONDS` | `120` | Per-request wall-clock timeout (also used as the HTTP client timeout). |
-| `MAX_UPLOAD_BYTES` | `20971520` | Maximum multipart Page size (20 MiB). |
-| `HOST` | `127.0.0.1` | Uvicorn bind address, read by `src/scanflow/main.py` (not by `Config`). |
-| `PORT` | `8000` | Uvicorn bind port, read by `src/scanflow/main.py` (not by `Config`). |
+The server automatically loads `.env` from the current directory. Explicit environment variables
+win over values in the file, so this also works:
 
-## Custom translator providers
+```bash
+OPENAI_API_KEY=sk-... uv run scanflow-server
+```
 
-Set `TRANSLATOR_PROVIDER` to the import path of a provider class, for example
-`my_pkg.MyTranslator`. The module must be importable by the server process (installed into the uv
-environment or present on `PYTHONPATH`). The class is constructed with the `Config` object and must
-satisfy the `Translator` protocol in `scanflow.translation.protocol`:
+`OPENAI_BASE_URL` and `OPENAI_MODEL` let you use OpenAI or any OpenAI-compatible endpoint.
 
-- `translate(texts, *, source_lang, target_lang, extra_context=None) -> list[str]` — one translated
-  string per input string, in the same order.
-- `is_configured() -> bool` — used by `/health` to decide between `200` and `503`.
+### Docker option
 
-No core code changes are needed. For a no-network smoke test, use the bundled
-`scanflow.translation.stub.StubTranslator` as the import path. API keys stay in the environment,
-never in the repository.
+Docker is a **deployment artifact only** and is **not tested locally**. The image installs the Noto
+fonts, runs headless Qt, binds to `0.0.0.0:8000`, and downloads weights lazily into the `/models`
+volume. The API key is supplied at run time, never baked into the image.
 
-## Font requirement for local runs
+```bash
+docker build -t scanflow-server .
+docker run --rm -p 8000:8000 -e OPENAI_API_KEY -v "$PWD/models:/models" scanflow-server
+```
+
+## Send your first request
+
+These examples assume a server running at `http://127.0.0.1:8000` and a Page image named
+`page.png` that contains at least one Text block.
+
+Check readiness:
+
+```bash
+curl -sS http://127.0.0.1:8000/health
+```
+
+Expected response when the provider is configured:
+
+```json
+{"status":"ok","models":"not_loaded","provider":"configured"}
+```
+
+Translate a Page, save the PNG, and inspect the response headers:
+
+```bash
+curl -sS -D translated.headers -o translated.png \
+  -F "file=@page.png;type=image/png" \
+  -F "target_lang=ar" \
+  http://127.0.0.1:8000/translate-image
+
+cat translated.headers
+```
+
+A successful response is `image/png`, with `X-Detected-Source-Lang` and `X-Text-Block-Count`
+headers. Omit `source_lang` to auto-detect it, or set `source_lang` to `en`, `zh`, or `ja`.
+`target_lang` is required and must be `en` or `ar`.
+
+Open the interactive API docs at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). The raw
+OpenAPI document is served at `http://127.0.0.1:8000/openapi.json`.
+
+## System font requirement
 
 The Qt renderer needs **Noto Sans** and **Noto Naskh Arabic** installed as system fonts for English
-and Arabic text; font binaries are not committed to this repository. On Debian/Ubuntu:
+and Arabic text. Font binaries are not committed to this repository. On Debian/Ubuntu:
 
 ```bash
 sudo apt-get install -y fonts-noto-core
@@ -72,33 +101,29 @@ fc-list | grep -E 'Noto Sans|Noto Naskh Arabic'
 ```
 
 `fonts-noto-core` provides both families. Choose similar OS packages on other platforms. Without
-them, translated text may render with missing glyphs or fall back to an unrelated font.
+them, translated text can render with missing glyphs or fall back to an unrelated font.
 
-## Manual real-weight verification
+## Documentation
 
-Tests and the API smoke test use stubs; they do not validate public model weights. Before a release
-that will run real weights, manually verify each stage on a machine with the weights downloaded
-into `MODEL_DIR`:
+| Document | What it covers |
+|---|---|
+| [docs/server-manual.md](docs/server-manual.md) | Installation, every CLI flag and environment variable, model cache, providers, troubleshooting |
+| [docs/api-reference.md](docs/api-reference.md) | HTTP contract, headers, errors, and `curl` / Python / JavaScript clients |
+| [docs/architecture.md](docs/architecture.md) | Pipeline diagram, stage-by-stage walkthrough, package map, testing design |
+| [docs/manual-verification.md](docs/manual-verification.md) | Manual real-weight release checklist |
+| [plan.md](plan.md) | v1 status and the v2 roadmap |
+| [GLOSSARY.md](GLOSSARY.md) | Canonical terms: Page, Text block, Bubble, Free text, Script, Source language |
+| [docs/adr/0001-adapt-scanflow.md](docs/adr/0001-adapt-scanflow.md) | Why proven scanflow modules were copied and adapted |
 
-- **RT-DETR** — `detector-v4-s_int8.onnx` detects Bubbles and Text blocks.
-- **OSD** — the LSTM script detector maps Latin/Han/Japanese_vert to `en`/`zh`/`ja` when
-  `source_lang` is omitted.
-- **PPOCR** — Latin and Han routing, including the PP-OCRv6 small recognizer and the large Japanese
-  free-text override to PPOCR-ja.
-- **MangaOCR** — the mobile ONNX model handles Japanese Text blocks.
-- **LaMa** — `lama-manga-dynamic.onnx` erases the original text before rendering.
+## Verification
 
-See [docs/manual-verification.md](docs/manual-verification.md) for the detailed checklist. This is
-a documented manual check, not a CI gate.
-
-## Docker
-
-Docker is a **deployment artifact only** and is **not tested locally**. The image installs the Noto
-fonts, sets `QT_QPA_PLATFORM=offscreen`, binds to `0.0.0.0:8000`, and starts the same
-`python -m scanflow.main` entry point; weights are downloaded lazily into the `/models` volume. The
-API key is supplied at run time and is never baked into the image.
+Run the offline test and lint gates:
 
 ```bash
-docker build -t scanflow-server .
-docker run --rm -p 8000:8000 -e OPENAI_API_KEY -v "$PWD/models:/models" scanflow-server
+QT_QPA_PLATFORM=offscreen uv run pytest -q
+uv run ruff check src tests
 ```
+
+Automated tests use stubbed pipeline stages and `StubTranslator`, so they need no weights, fonts,
+network, or API key. Real-weight behavior is checked manually with
+[docs/manual-verification.md](docs/manual-verification.md).
