@@ -206,6 +206,8 @@ These are the exact names, defaults, and meanings read by `src/scanflow/config.p
 | `MAX_QUEUED_JOBS` | `32` | `Config` | Maximum active (`queued` + `running`) async jobs/batches allowed before `503`. |
 | `MAX_BATCH_PAGES` | `50` | `Config` | Maximum number of Pages allowed in one `POST /v2/batches` request. |
 | `MAX_BATCH_BYTES` | `104857600` (100 MiB) | `Config` | Maximum total upload bytes for one `POST /v2/batches` request or archive. |
+| `OCR_RETRY_ENABLED` | `false` | `Config` | Enable confidence-aware cross-engine OCR retry by default (`true`/`1`/`yes`). |
+| `OCR_MIN_CONFIDENCE` | `0.5` | `Config` | Minimum PPOCR block confidence below which OCR retry runs when enabled. |
 | `HOST` | `127.0.0.1` | CLI (`main.py`) | Default bind address when `--host` is not supplied. Not part of `Config`. |
 | `PORT` | `8000` | CLI (`main.py`) | Default bind port when `--port` is not supplied. Not part of `Config`. |
 

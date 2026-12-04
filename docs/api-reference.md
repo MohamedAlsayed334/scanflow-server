@@ -158,6 +158,14 @@ so memory remains bounded to one Page and one model stage at a time:
 | `GET /v2/batches/{batch_id}/result` | Download the translated `.zip`/`.cbz` archive (including `manifest.json`), with `X-Completed-Pages` and `X-Failed-Pages` headers (`409` while running). |
 | `DELETE /v2/batches/{batch_id}` | Cancel a queued/running batch or remove a finished batch record. |
 
+### v2 language, OCR retry, and glossary options
+
+While `POST /translate-image` preserves the v1 language contract (`source_lang` in `en`, `zh`, `ja`; `target_lang` in `en`, `ar`), the `/v2/jobs` and `/v2/batches` endpoints also support:
+
+- **Expanded languages**: `en`, `zh`, `ja`, `ko`, `ru`, `fr`, `de`, `es` for both `source_lang` (plus `Hangul` -> `ko` and `Cyrillic` -> `ru` auto-detection) and `target_lang` (including vertical `zh`/`ja` rendering).
+- **`ocr_retry`** (`true` / `false`): Enables confidence-aware cross-engine OCR fallback for empty or low-confidence Text blocks.
+- **`glossary`**: Optional JSON object string (e.g. `'{"Senpai": "أستاذ"}'`) appended as structured glossary guidance for the translator.
+
 
 ## Client CLI
 

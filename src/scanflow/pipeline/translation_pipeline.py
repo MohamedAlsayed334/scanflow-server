@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from queue import Empty, Queue
@@ -58,6 +59,9 @@ class TranslationRequest:
     target_lang: str
     source_lang: str | None = None
     extra_context: str | None = None
+    ocr_retry: bool | None = None
+    allow_v2_languages: bool = False
+    glossary: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -111,7 +115,11 @@ class RenderStage(Protocol):
 
 
 def _default_prepare_page(
-    page_bytes: bytes, *, source_lang: str | None, max_upload_bytes: int
+    page_bytes: bytes,
+    *,
+    source_lang: str | None,
+    max_upload_bytes: int,
+    allow_v2_languages: bool = False,
 ) -> PreparedPage:
     script_detector = ScriptDetector() if source_lang is None else None
     try:
@@ -120,6 +128,7 @@ def _default_prepare_page(
             source_lang=source_lang,
             max_upload_bytes=max_upload_bytes,
             script_detector=script_detector,
+            allow_v2_languages=allow_v2_languages,
         )
     finally:
         if script_detector is not None:
@@ -127,9 +136,44 @@ def _default_prepare_page(
 
 
 def _default_recognize(
-    page: np.ndarray, text_blocks: list[TextBlock], *, source_lang: str | None
+    page: np.ndarray,
+    text_blocks: list[TextBlock],
+    *,
+    source_lang: str | None,
+    enable_retry: bool = False,
+    min_confidence: float = 0.5,
 ) -> Sequence[TextBlock]:
-    return OCRProcessor(source_lang=source_lang or "Auto").process(page, text_blocks)
+    return OCRProcessor(
+        source_lang=source_lang or "Auto",
+        enable_retry=enable_retry,
+        min_confidence=min_confidence,
+    ).process(page, text_blocks)
+
+
+def format_extra_context_with_glossary(
+    extra_context: str | None, glossary: Mapping[str, str] | None
+) -> str | None:
+    """Append structured glossary hints to ``extra_context`` for translators."""
+    parts: list[str] = []
+    if extra_context and extra_context.strip():
+        parts.append(extra_context.strip())
+    if glossary:
+        lines = [f"- {src} => {dst}" for src, dst in glossary.items()]
+        parts.append("Glossary (prefer these translations):\n" + "\n".join(lines))
+    return "\n\n".join(parts) if parts else None
+
+
+def _filter_supported_kwargs(
+    fn: Callable[..., Any], optional_kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    """Forward optional v2 kwargs only when the stage callable accepts them."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return optional_kwargs
+    return {k: v for k, v in optional_kwargs.items() if k in params}
 
 
 def _translate_with_provider(
@@ -243,6 +287,10 @@ class TranslationPipeline:
     def _run_stages(
         self, request: TranslationRequest, cancelled: threading.Event
     ) -> TranslationResult:
+        prepare_extra = _filter_supported_kwargs(
+            self.stages.prepare_page,
+            {"allow_v2_languages": request.allow_v2_languages},
+        )
         prepared = self._run_model_stage(
             "detection",
             self.stages.prepare_page,
@@ -251,10 +299,21 @@ class TranslationPipeline:
             request.page_bytes,
             source_lang=request.source_lang,
             max_upload_bytes=self.config.max_upload_bytes,
+            **prepare_extra,
         )
         if not prepared.text_blocks:
             raise NoTextDetectedError("no Text blocks detected on the Page")
 
+        enable_retry = (
+            request.ocr_retry if request.ocr_retry is not None else self.config.ocr_retry_enabled
+        )
+        ocr_extra = _filter_supported_kwargs(
+            self.stages.recognize,
+            {
+                "enable_retry": enable_retry,
+                "min_confidence": self.config.ocr_min_confidence,
+            },
+        )
         self._run_model_stage(
             "OCR",
             self.stages.recognize,
@@ -263,6 +322,7 @@ class TranslationPipeline:
             prepared.page,
             prepared.text_blocks,
             source_lang=prepared.source_lang or None,
+            **ocr_extra,
         )
         source_blocks = [
             block for block in prepared.text_blocks if (getattr(block, "text", "") or "").strip()
@@ -271,12 +331,15 @@ class TranslationPipeline:
             raise NoTextDetectedError("no source text detected on the Page")
 
         self._check_cancelled(cancelled)
+        effective_context = format_extra_context_with_glossary(
+            request.extra_context, request.glossary
+        )
         try:
             translations = self.stages.translate(
                 [block.text for block in source_blocks],
                 source_lang=prepared.source_lang or None,
                 target_lang=request.target_lang,
-                extra_context=request.extra_context,
+                extra_context=effective_context,
             )
         except TranslationPipelineError:
             raise
@@ -298,6 +361,10 @@ class TranslationPipeline:
             prepared.page,
             prepared.text_blocks,
         )
+        render_extra = _filter_supported_kwargs(
+            self.stages.render,
+            {"allow_v2_targets": request.allow_v2_languages},
+        )
         rendered_page = self._run_model_stage(
             "rendering",
             self.stages.render,
@@ -306,6 +373,7 @@ class TranslationPipeline:
             cleaned_page,
             prepared.text_blocks,
             target_lang=request.target_lang,
+            **render_extra,
         )
         self._check_cancelled(cancelled)
         return TranslationResult(

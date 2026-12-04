@@ -23,14 +23,24 @@ from .render import (
 from .save_renderer import ImageSaveRenderer
 from .text.text_item_properties import TextItemProperties
 from .text_item import OutlineInfo, OutlineType
-from scanflow.languages import SUPPORTED_TARGET_LANGS
+from scanflow.languages import SUPPORTED_TARGET_LANGS, V2_SUPPORTED_TARGET_LANGS
 from scanflow.utils.language_utils import get_language_code
 
 if TYPE_CHECKING:
     from scanflow.utils.textblock import TextBlock
 
 
-_LAYOUT_TARGET_NAMES = {"en": "English", "ar": "Arabic", "zh": "Chinese"}
+_LAYOUT_TARGET_NAMES = {
+    "en": "English",
+    "ar": "Arabic",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "ru": "Russian",
+    "fr": "French",
+    "de": "German",
+    "es": "Spanish",
+}
 _PREFERRED_FONTS = {
     "ar": ("Noto Naskh Arabic",),
     "zh": (
@@ -39,13 +49,22 @@ _PREFERRED_FONTS = {
         "Noto Serif CJK SC",
         "WenQuanYi Micro Hei",
     ),
+    "ja": (
+        "Noto Sans CJK JP",
+        "Noto Sans CJK SC",
+        "Noto Serif CJK JP",
+        "WenQuanYi Micro Hei",
+    ),
+    "ko": (
+        "Noto Sans CJK KR",
+        "Noto Sans CJK SC",
+        "WenQuanYi Micro Hei",
+    ),
 }
 
 # Internal test hook: isolated vertical-CJK layout tests force ``zh`` without
 # adding it to the public request API.  Never set this from request handling.
-_forced_layout_target: ContextVar[str | None] = ContextVar(
-    "forced_layout_target", default=None
-)
+_forced_layout_target: ContextVar[str | None] = ContextVar("forced_layout_target", default=None)
 
 
 @dataclass(frozen=True)
@@ -152,9 +171,7 @@ def _renderable_blocks(text_blocks: Sequence["TextBlock"]) -> list["TextBlock"]:
         block_copy = block.deep_copy()
         block_copy.xyxy = np.asarray(block_copy.xyxy, dtype=np.int32).copy()
         if block_copy.bubble_xyxy is not None:
-            block_copy.bubble_xyxy = np.asarray(
-                block_copy.bubble_xyxy, dtype=np.int32
-            ).copy()
+            block_copy.bubble_xyxy = np.asarray(block_copy.bubble_xyxy, dtype=np.int32).copy()
         copied.append(block_copy)
     return copied
 
@@ -164,6 +181,7 @@ def render_translation(
     text_blocks: Sequence["TextBlock"],
     *,
     target_lang: str,
+    allow_v2_targets: bool = False,
     font_family: str = "",
     outline_color: str | None = "#FFFFFF",
     outline_width: float = 1.0,
@@ -177,14 +195,13 @@ def render_translation(
     the contract (wrapping, fitting, outlines, rotation, RTL and vertical CJK)
     are exposed. Per-Text-block color, weight and alignment are ignored.
     """
-    if target_lang not in SUPPORTED_TARGET_LANGS:
+    allowed_targets = V2_SUPPORTED_TARGET_LANGS if allow_v2_targets else SUPPORTED_TARGET_LANGS
+    if target_lang not in allowed_targets:
         raise ValueError(f"Unsupported target language: {target_lang}")
     layout_code = _effective_layout_target(target_lang)
     layout_target = _LAYOUT_TARGET_NAMES[layout_code]
     direction = (
-        Qt.LayoutDirection.RightToLeft
-        if layout_code == "ar"
-        else Qt.LayoutDirection.LeftToRight
+        Qt.LayoutDirection.RightToLeft if layout_code == "ar" else Qt.LayoutDirection.LeftToRight
     )
     _ensure_qapplication()
     font_family = _font_family_for_target(layout_code, font_family)

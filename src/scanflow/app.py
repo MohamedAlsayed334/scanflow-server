@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 from contextlib import suppress
 from io import BytesIO
+import json
 import threading
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
@@ -23,7 +24,12 @@ from .detection.page_detection import (
     InvalidPageError,
 )
 from .jobs import JobManager, JobQueueFullError, JobRecord
-from .languages import SUPPORTED_SOURCE_LANGS, SUPPORTED_TARGET_LANGS
+from .languages import (
+    SUPPORTED_SOURCE_LANGS,
+    SUPPORTED_TARGET_LANGS,
+    V2_SUPPORTED_SOURCE_LANGS,
+    V2_SUPPORTED_TARGET_LANGS,
+)
 from .pipeline.translation_pipeline import (
     TranslationPipeline,
     TranslationPipelineError,
@@ -148,6 +154,25 @@ def _valid_page_upload(data: bytes, max_upload_bytes: int) -> bool:
     return True
 
 
+def _parse_glossary_json(raw: str | None) -> dict[str, str] | None:
+    """Parse an optional JSON object mapping source terms to translations."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="glossary must be valid JSON") from exc
+    if not isinstance(parsed, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+        for k, v in parsed.items()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="glossary must be a JSON object mapping strings to strings",
+        )
+    return parsed
+
+
 async def _parse_translation_request(
     *,
     file: UploadFile | None,
@@ -155,15 +180,21 @@ async def _parse_translation_request(
     source_lang: str | None,
     extra_context: str | None,
     max_upload_bytes: int,
+    allow_v2_languages: bool = False,
+    ocr_retry: bool | None = None,
+    glossary_raw: str | None = None,
 ) -> TranslationRequest:
     """Validate multipart fields and Page upload before running or queueing."""
+    allowed_targets = V2_SUPPORTED_TARGET_LANGS if allow_v2_languages else SUPPORTED_TARGET_LANGS
+    allowed_sources = V2_SUPPORTED_SOURCE_LANGS if allow_v2_languages else SUPPORTED_SOURCE_LANGS
     if (
         file is None
-        or target_lang not in SUPPORTED_TARGET_LANGS
-        or (source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS)
+        or target_lang not in allowed_targets
+        or (source_lang is not None and source_lang not in allowed_sources)
     ):
         raise HTTPException(status_code=400, detail="invalid Page translation request")
 
+    glossary = _parse_glossary_json(glossary_raw) if allow_v2_languages else None
     page_bytes = await file.read(max_upload_bytes + 1)
     if not _valid_page_upload(page_bytes, max_upload_bytes):
         raise HTTPException(status_code=400, detail="invalid Page upload")
@@ -173,6 +204,9 @@ async def _parse_translation_request(
         target_lang=target_lang,
         source_lang=source_lang,
         extra_context=extra_context or None,
+        ocr_retry=ocr_retry,
+        allow_v2_languages=allow_v2_languages,
+        glossary=glossary,
     )
 
 
@@ -391,6 +425,14 @@ def create_app(
             default=None,
             description="Optional Script or context hint for the translator.",
         ),
+        ocr_retry: bool | None = Form(
+            default=None,
+            description="Optional cross-engine OCR retry override for low-confidence/empty blocks.",
+        ),
+        glossary: str | None = Form(
+            default=None,
+            description="Optional JSON object mapping source terms to preferred translations.",
+        ),
     ) -> JobSubmittedResponse:
         request = await _parse_translation_request(
             file=file,
@@ -398,6 +440,9 @@ def create_app(
             source_lang=source_lang,
             extra_context=extra_context,
             max_upload_bytes=settings.max_upload_bytes,
+            allow_v2_languages=True,
+            ocr_retry=ocr_retry,
+            glossary_raw=glossary,
         )
         try:
             job = active_jobs.submit(request)
@@ -526,13 +571,22 @@ def create_app(
             default="zip",
             description="Output archive extension: 'zip' or 'cbz'.",
         ),
+        ocr_retry: bool | None = Form(
+            default=None,
+            description="Optional cross-engine OCR retry override for low-confidence/empty blocks.",
+        ),
+        glossary: str | None = Form(
+            default=None,
+            description="Optional JSON object mapping source terms to preferred translations.",
+        ),
     ) -> BatchSubmittedResponse:
         if (
-            target_lang not in SUPPORTED_TARGET_LANGS
-            or (source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS)
+            target_lang not in V2_SUPPORTED_TARGET_LANGS
+            or (source_lang is not None and source_lang not in V2_SUPPORTED_SOURCE_LANGS)
             or output_format not in {"zip", "cbz"}
         ):
             raise HTTPException(status_code=400, detail="invalid batch translation request")
+        parsed_glossary = _parse_glossary_json(glossary)
 
         upload_files = [f for f in (files or []) if f is not None]
         if (bool(upload_files) and archive is not None) or (not upload_files and archive is None):
@@ -580,6 +634,9 @@ def create_app(
                 extra_context=extra_context or None,
                 fail_fast=fail_fast,
                 output_format=output_format,  # type: ignore[arg-type]
+                ocr_retry=ocr_retry,
+                allow_v2_languages=True,
+                glossary=parsed_glossary,
             )
         except JobQueueFullError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

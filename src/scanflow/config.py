@@ -17,6 +17,13 @@ def _int_env(name: str, default: int) -> int:
     return int(value) if value is not None else default
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_env_file(env_path: Path | None = None) -> Path | None:
     """Load simple ``KEY=VALUE`` pairs into ``os.environ``.
 
@@ -70,6 +77,8 @@ class Config:
     max_queued_jobs: int = 32
     max_batch_pages: int = 50
     max_batch_bytes: int = 100 * 1024 * 1024
+    ocr_retry_enabled: bool = False
+    ocr_min_confidence: float = 0.5
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -90,4 +99,6 @@ class Config:
             max_queued_jobs=_int_env("MAX_QUEUED_JOBS", 32),
             max_batch_pages=_int_env("MAX_BATCH_PAGES", 50),
             max_batch_bytes=_int_env("MAX_BATCH_BYTES", 100 * 1024 * 1024),
+            ocr_retry_enabled=_bool_env("OCR_RETRY_ENABLED", False),
+            ocr_min_confidence=_float_env("OCR_MIN_CONFIDENCE", 0.5),
         )

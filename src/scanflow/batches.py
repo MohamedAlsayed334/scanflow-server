@@ -89,6 +89,9 @@ class _BatchWorkItem:
     extra_context: str | None
     fail_fast: bool
     output_format: OutputFormat
+    ocr_retry: bool | None = None
+    allow_v2_languages: bool = True
+    glossary: dict[str, str] | None = None
 
 
 def _utc_now_iso() -> str:
@@ -295,6 +298,9 @@ class BatchManager:
                             target_lang=item.target_lang,
                             source_lang=item.source_lang,
                             extra_context=item.extra_context,
+                            ocr_retry=item.ocr_retry,
+                            allow_v2_languages=item.allow_v2_languages,
+                            glossary=item.glossary,
                         )
                     )
             except InvalidPageError as exc:
@@ -369,6 +375,9 @@ class BatchManager:
         extra_context: str | None = None,
         fail_fast: bool = False,
         output_format: OutputFormat = "zip",
+        ocr_retry: bool | None = None,
+        allow_v2_languages: bool = True,
+        glossary: dict[str, str] | None = None,
     ) -> BatchRecord:
         """Enqueue a multi-Page batch for strictly sequential processing."""
         if not pages:
@@ -408,6 +417,9 @@ class BatchManager:
                     extra_context=extra_context,
                     fail_fast=fail_fast,
                     output_format=output_format,
+                    ocr_retry=ocr_retry,
+                    allow_v2_languages=allow_v2_languages,
+                    glossary=glossary,
                 )
             )
             return self._snapshot(record)

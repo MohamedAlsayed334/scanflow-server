@@ -24,11 +24,16 @@ logger = logging.getLogger(__name__)
 _OVERRIDE_HEIGHT_RATIO = 0.30
 _OVERRIDE_WIDTH_RATIO = 0.50
 
-# OCR factory buckets for the Source languages supported by the service.
+# OCR factory buckets for the Source languages supported by v1 and v2.
 _BUCKET_BY_SOURCE_LANG = {
     "en": "en",  # PPOCR-en
     "zh": "chinese",  # PPOCR-zh (PP-OCRv6 small recognition)
     "ja": "japanese",  # MangaOCR mobile ONNX
+    "ko": "korean",  # PPOCR-ko
+    "ru": "cyrillic",  # PPOCR-eslav
+    "fr": "latin",  # PPOCR-latin
+    "de": "latin",
+    "es": "latin",
 }
 _SOURCE_LANG_BY_BUCKET = {
     "en": "en",
@@ -36,6 +41,17 @@ _SOURCE_LANG_BY_BUCKET = {
     "chinese": "zh",
     "japanese": "ja",
     "ja": "ja",  # PPOCR-ja for large Japanese Free text
+    "korean": "ko",
+    "cyrillic": "ru",
+}
+_FALLBACK_BUCKETS = {
+    "japanese": "ja",
+    "ja": "japanese",
+    "chinese": "en",
+    "en": "latin",
+    "latin": "en",
+    "korean": "en",
+    "cyrillic": "en",
 }
 
 
@@ -54,10 +70,9 @@ def _should_override_to_ppocr(blk: TextBlock, image_width: int, image_height: in
     if blk.text_class != "text_free" or blk.xyxy is None:
         return False
     x1, y1, x2, y2 = blk.xyxy[:4]
-    return (
-        (y2 - y1) / image_height > _OVERRIDE_HEIGHT_RATIO
-        or (x2 - x1) / image_width > _OVERRIDE_WIDTH_RATIO
-    )
+    return (y2 - y1) / image_height > _OVERRIDE_HEIGHT_RATIO or (
+        x2 - x1
+    ) / image_width > _OVERRIDE_WIDTH_RATIO
 
 
 class OCRProcessor:
@@ -69,9 +84,14 @@ class OCRProcessor:
         ocr_model: str = "Default",
         language_map: dict | None = None,
         engine_factory: EngineFactory | None = None,
+        *,
+        enable_retry: bool = False,
+        min_confidence: float = 0.5,
     ):
         self.language_map = language_map or {}
         self._engine_factory: EngineFactory = engine_factory or _default_engine_factory
+        self.enable_retry = enable_retry
+        self.min_confidence = min_confidence
         self.source_lang = ""
         self.source_lang_english = ""
         self.ocr_key = ocr_model
@@ -88,18 +108,14 @@ class OCRProcessor:
             self.language_map = language_map
         resolved_source_lang = source_lang or "Auto"
         self.source_lang = resolved_source_lang
-        self.source_lang_english = self.language_map.get(
-            resolved_source_lang, resolved_source_lang
-        )
+        self.source_lang_english = self.language_map.get(resolved_source_lang, resolved_source_lang)
         self.ocr_key = ocr_model
 
     def process(self, img: np.ndarray, blk_list: list[TextBlock]) -> list[TextBlock]:
         """Recognize text in the supplied Text blocks and return them filled."""
         page_source_lang = self.source_lang_english
         dominant_script = (
-            get_dominant_page_script(blk_list)
-            if page_source_lang in ("Auto", "")
-            else ""
+            get_dominant_page_script(blk_list) if page_source_lang in ("Auto", "") else ""
         )
 
         groups: dict[str, list[TextBlock]] = {}
@@ -114,8 +130,16 @@ class OCRProcessor:
             except Exception:
                 if bucket != "japanese":
                     raise
-                # MangaOCR has no cross-engine fallback: leave the Text blocks
-                # empty rather than trying another OCR engine.
+                if self.enable_retry:
+                    fallback = _FALLBACK_BUCKETS.get(bucket)
+                    if fallback:
+                        logger.warning(
+                            "MangaOCR mobile ONNX failed to initialize; retrying with %s",
+                            fallback,
+                        )
+                        self._engine_factory(fallback, self.ocr_key).process_image(img, blks)
+                        continue
+                # v1 default: leave Text blocks empty rather than cross-engine fallback.
                 logger.exception("MangaOCR mobile ONNX could not be initialized")
                 for blk in blks:
                     blk.text = ""
@@ -126,11 +150,58 @@ class OCRProcessor:
             else:
                 engine.process_image(img, blks)
 
+            if self.enable_retry:
+                self._retry_low_confidence_blocks(img, blks, bucket)
+
         return blk_list
 
-    def _bucket_for_block(
-        self, blk: TextBlock, page_source_lang: str, dominant_script: str
-    ) -> str:
+    def _needs_retry(self, blk: TextBlock) -> bool:
+        if not (getattr(blk, "text", "") or "").strip():
+            return True
+        conf = getattr(blk, "ocr_confidence", None)
+        return conf is not None and float(conf) < self.min_confidence
+
+    def _retry_low_confidence_blocks(
+        self, img: np.ndarray, blks: list[TextBlock], primary_bucket: str
+    ) -> None:
+        candidates = [blk for blk in blks if self._needs_retry(blk)]
+        if not candidates:
+            return
+        fallback_bucket = _FALLBACK_BUCKETS.get(primary_bucket)
+        if not fallback_bucket:
+            return
+        try:
+            fallback_engine = self._engine_factory(fallback_bucket, self.ocr_key)
+        except Exception:
+            logger.debug("OCR retry engine %s could not be initialized", fallback_bucket)
+            return
+
+        scratch: list[TextBlock] = []
+        for blk in candidates:
+            copy_blk = blk.deep_copy()
+            copy_blk.text = ""
+            copy_blk.texts = []
+            copy_blk.ocr_confidence = None
+            scratch.append(copy_blk)
+
+        fallback_engine.process_image(img, scratch)
+        for original, retried in zip(candidates, scratch):
+            retried_text = (getattr(retried, "text", "") or "").strip()
+            if not retried_text:
+                continue
+            orig_text = (getattr(original, "text", "") or "").strip()
+            orig_conf = getattr(original, "ocr_confidence", None)
+            retried_conf = getattr(retried, "ocr_confidence", None)
+            should_adopt = not orig_text or (
+                retried_conf is not None
+                and (orig_conf is None or float(retried_conf) > float(orig_conf))
+            )
+            if should_adopt:
+                original.text = retried.text
+                original.texts = list(getattr(retried, "texts", []) or [])
+                original.ocr_confidence = retried_conf
+
+    def _bucket_for_block(self, blk: TextBlock, page_source_lang: str, dominant_script: str) -> str:
         # An explicit Source language from the request is authoritative: a
         # Script observed on one Text block must not silently reroute it.
         if page_source_lang not in ("Auto", ""):

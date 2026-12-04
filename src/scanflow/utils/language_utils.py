@@ -36,19 +36,25 @@ language_codes = {
     "Mongolian": "mn",
 }
 
+
 def get_layout_direction(language: str) -> Qt.LayoutDirection:
     """Return the layout direction for a language (RTL option preserved)."""
     from PySide6.QtCore import Qt
 
     rtl_languages = {"Arabic", "Hebrew", "Persian"}
-    return Qt.LayoutDirection.RightToLeft if language in rtl_languages else Qt.LayoutDirection.LeftToRight
+    return (
+        Qt.LayoutDirection.RightToLeft
+        if language in rtl_languages
+        else Qt.LayoutDirection.LeftToRight
+    )
+
 
 def get_language_code(lng: str):
     lng_cd = language_codes.get(lng, None)
     return lng_cd
 
 
-# Mapping from OSD script-detection labels to the OCR engine "buckets" 
+# Mapping from OSD script-detection labels to the OCR engine "buckets"
 # used by OCRFactory when source language is "Auto".
 SCRIPT_TO_OCR_BUCKET = {
     "Latin": "latin",
@@ -105,10 +111,21 @@ SOURCE_LANG_BY_SCRIPT = {
     "Japanese": "ja",
 }
 
+V2_SOURCE_LANG_BY_SCRIPT = {
+    **SOURCE_LANG_BY_SCRIPT,
+    "Hangul": "ko",
+    "Cyrillic": "ru",
+}
+
 
 def source_lang_for_script(script: str) -> str:
     """Resolve an OSD Script label to a Source language, or "" if unsupported."""
     return SOURCE_LANG_BY_SCRIPT.get(normalize_script(script), "")
+
+
+def v2_source_lang_for_script(script: str) -> str:
+    """Resolve an OSD Script label to an expanded v2 Source language, or ""."""
+    return V2_SOURCE_LANG_BY_SCRIPT.get(normalize_script(script), "")
 
 
 def get_ocr_bucket_for_script(script: str) -> str:
@@ -185,4 +202,4 @@ def is_no_space_lang(lang_code: str | None) -> bool:
     if not lang_code:
         return False
     code = lang_code.lower()
-    return any(lang in code for lang in ['zh', 'ja', 'th'])
+    return any(lang in code for lang in ["zh", "ja", "th"])

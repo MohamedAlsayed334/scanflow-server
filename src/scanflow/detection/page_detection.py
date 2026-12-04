@@ -10,8 +10,8 @@ from PIL import Image, UnidentifiedImageError
 
 from ..detection.processor import TextBlockDetector
 from ..detection.script_detection import ScriptDetector
-from ..languages import SUPPORTED_SOURCE_LANGS
-from ..utils.language_utils import source_lang_for_script
+from ..languages import SUPPORTED_SOURCE_LANGS, V2_SUPPORTED_SOURCE_LANGS
+from ..utils.language_utils import source_lang_for_script, v2_source_lang_for_script
 from ..utils.textblock import TextBlock
 
 MAX_PAGE_LONG_SIDE = 1600
@@ -75,15 +75,18 @@ def _detect_source_lang(
     page: np.ndarray,
     text_blocks: list[TextBlock],
     script_detector: ScriptDetector,
+    *,
+    allow_v2_languages: bool = False,
 ) -> str:
     """Detect each Script and return the area-dominant Source language."""
     area_by_lang: dict[str, float] = {}
+    resolver = v2_source_lang_for_script if allow_v2_languages else source_lang_for_script
     for block in text_blocks:
         try:
             block.script = script_detector.detect_block_script(page, block)
         except Exception:
             block.script = ""
-        lang = source_lang_for_script(block.script)
+        lang = resolver(block.script)
         if lang:
             area_by_lang[lang] = area_by_lang.get(lang, 0.0) + _block_area(block)
     return max(area_by_lang, key=area_by_lang.get) if area_by_lang else ""
@@ -97,9 +100,11 @@ def prepare_page(
     detector: TextBlockDetector | None = None,
     detector_session: object | None = None,
     script_detector: ScriptDetector | None = None,
+    allow_v2_languages: bool = False,
 ) -> PreparedPage:
     """Decode a Page, detect its Text blocks and resolve its Source language."""
-    if source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS:
+    allowed = V2_SUPPORTED_SOURCE_LANGS if allow_v2_languages else SUPPORTED_SOURCE_LANGS
+    if source_lang is not None and source_lang not in allowed:
         raise InvalidPageError(f"Unsupported Source language: {source_lang}")
 
     page = decode_page(data, max_upload_bytes)
@@ -110,7 +115,10 @@ def prepare_page(
         resolved_source_lang = source_lang
     elif text_blocks:
         resolved_source_lang = _detect_source_lang(
-            page, text_blocks, script_detector or ScriptDetector()
+            page,
+            text_blocks,
+            script_detector or ScriptDetector(),
+            allow_v2_languages=allow_v2_languages,
         )
     else:
         resolved_source_lang = ""

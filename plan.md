@@ -39,7 +39,7 @@ Before building v2 features, clean up the structure, usability, and docs so the 
 
 ---
 
-## v2 Roadmap
+## v2 Roadmap (Implemented on `main`)
 
 All v2 features preserve the core runtime invariants: **CPU-only ONNX Runtime**, **single-stage model residency** (~800 MiB RAM cap), **no partial PNGs on failure**, and **offline stubbed CI tests**.
 
