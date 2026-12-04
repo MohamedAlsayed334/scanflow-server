@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, List, Tuple, Optional
 import numpy as np
 import onnxruntime as ort
@@ -13,6 +14,9 @@ from scanflow.utils.download import ModelDownloader, ModelID
 from scanflow.utils.onnx import make_session
 from .preprocessing import det_preprocess, crop_quad, rec_resize_norm
 from .postprocessing import DBPostProcessor, CTCLabelDecoder
+
+
+logger = logging.getLogger(__name__)
 
 
 LANG_TO_REC_MODEL: dict[str, ModelID] = {
@@ -105,6 +109,16 @@ class PPOCRv5Engine(OCREngine):
 			else:
 				raise RuntimeError('Recognition dictionary not found')
 
+	def close(self) -> None:
+		"""Release the detection and recognition ONNX sessions after OCR."""
+		for attribute in ("det_sess", "rec_sess"):
+			session = getattr(self, attribute, None)
+			setattr(self, attribute, None)
+			if session is not None:
+				close = getattr(session, "close", None)
+				if callable(close):
+					close()
+
 	def _det_infer(self, img: np.ndarray) -> Tuple[np.ndarray, List[float]]:
 		self._ensure_det_session()
 		assert self.det_sess is not None
@@ -157,6 +171,11 @@ class PPOCRv5Engine(OCREngine):
 				confs[oi] = float(s)
 		return texts, confs
 
+	def _log_rec_confidences(self, confs: List[float]) -> None:
+		"""Log recognition scores for diagnostics only; no cross-engine retry exists."""
+		if confs:
+			logger.debug('PPOCR recognition confidences: %s', [round(float(c), 4) for c in confs])
+
 	def process_image(self, img: np.ndarray, blk_list: List[TextBlock]) -> List[TextBlock]:
 		if self.rec_sess is None or self.decoder is None:
 			return blk_list
@@ -181,7 +200,8 @@ class PPOCRv5Engine(OCREngine):
 				block_lines.append(valid_lines)
 				all_crops.extend(crops)
 
-			all_texts, _ = self._rec_infer(all_crops)
+			all_texts, all_confs = self._rec_infer(all_crops)
+			self._log_rec_confidences(all_confs)
 
 			offset = 0
 			for blk, lines, crops in zip(blk_list, block_lines, block_crops):
@@ -195,7 +215,8 @@ class PPOCRv5Engine(OCREngine):
 		if boxes is None or len(boxes) == 0:
 			return blk_list
 		crops = [crop_quad(img, quad.astype(np.float32)) for quad in boxes]
-		texts, _ = self._rec_infer(crops)
+		texts, confs = self._rec_infer(crops)
+		self._log_rec_confidences(confs)
 		# map quads -> axis-aligned boxes
 		bboxes = []
 		for quad in boxes:

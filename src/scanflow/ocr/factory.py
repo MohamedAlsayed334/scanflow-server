@@ -1,5 +1,6 @@
 """Factory for local OCR engines (PPOCRv5 ONNX and MangaOCR mobile ONNX)."""
 
+from ..utils.model_release import close_and_clear
 from .base import OCREngine
 from .ppocr import PPOCRv5Engine
 from .manga_ocr.mobile import MangaOCRMobileONNXEngine
@@ -32,6 +33,11 @@ class OCRFactory:
         return engine
 
     @classmethod
+    def release_all(cls) -> None:
+        """Close cached OCR ONNX engines after a request so no model stays resident."""
+        close_and_clear(cls._engines)
+
+    @classmethod
     def _resolve_backend(cls, backend: str | None = None) -> str:
         # Cloud and third-party OCR engines are not part of the server.
         return cls._DEFAULT_BACKEND
@@ -52,6 +58,9 @@ class OCRFactory:
         make_cyrillic = lambda: cls._create_ppocr("ru", effective_backend)
         make_latin = lambda: cls._create_ppocr("latin", effective_backend)
         make_english = lambda: cls._create_ppocr("en", effective_backend)
+        # PPOCR-ja is used only for large Japanese Free text; ordinary Japanese
+        # Text blocks go through MangaOCR mobile ONNX.
+        make_ppocr_ja = lambda: cls._create_ppocr("ja", effective_backend)
 
         # Script buckets (also used directly when the source language is Auto).
         script_factories = {
@@ -81,6 +90,9 @@ class OCRFactory:
                 for lang, bucket in language_to_bucket.items()
             },
             "English": make_english,
+            "en": make_english,
+            "zh": make_chinese,
+            "ja": make_ppocr_ja,
         }
 
         factory = language_factories.get(source_lang_english)

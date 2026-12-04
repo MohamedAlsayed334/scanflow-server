@@ -1,5 +1,6 @@
 """Factory for detection engines (ONNX RT-DETR-v2 only)."""
 
+from ..utils.model_release import close_and_clear
 from .base import DetectionEngine
 from .rtdetr_v2_onnx import RTDetrV2ONNXDetection
 from .backend import DEFAULT_DETECTION_BACKEND, resolve_detection_backend
@@ -33,6 +34,11 @@ class DetectionEngineFactory:
         engine.backend = effective_backend
         cls._engines[cache_key] = engine
         return engine
+
+    @classmethod
+    def release_all(cls) -> None:
+        """Close cached ONNX engines after a request so no model stays resident."""
+        close_and_clear(cls._engines)
 
     @classmethod
     def _resolve_backend(cls, backend: str | None = None) -> str:

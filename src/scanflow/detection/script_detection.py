@@ -161,12 +161,25 @@ def _largest_line_crop(image: np.ndarray, blk: TextBlock) -> tuple[np.ndarray, s
 class ScriptDetector:
     """Runs the OSD LSTM script-detection model to populate TextBlock.script."""
 
-    def __init__(self):
-        self.session: ort.InferenceSession | None = None
-        self.labels: list[str] | None = None
+    def __init__(self, session=None, labels: list[str] | None = None):
+        self.session = session
+        self.labels = labels
+        self._owns_session = session is None
+
+    def close(self) -> None:
+        """Release an OSD LSTM session this detector created for one request."""
+        if not self._owns_session:
+            return
+        session, self.session = self.session, None
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
 
     def initialize(self) -> None:
         if self.session is not None:
+            if self.labels is None:
+                self.labels = []
             return
 
         model_path = ModelDownloader.get_file_path(ModelID.OSD_SCRIPT_DETECTOR_ONNX, "osd_lstm.onnx")

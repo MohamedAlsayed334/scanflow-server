@@ -29,9 +29,9 @@ class RTDetrV2ONNXDetection(DetectionEngine):
     """RT-DETR-v2 ONNX backend detection engine.
     """
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, session=None):
         super().__init__(settings)
-        self.session = None
+        self.session = session
         self.device = 'cpu'
         self.confidence_threshold = 0.3
         self.model_dir = os.path.join(models_base_dir, 'detection')
@@ -51,11 +51,24 @@ class RTDetrV2ONNXDetection(DetectionEngine):
         self.device = device
         self.confidence_threshold = confidence_threshold
 
+        if self.session is not None:
+            return
+
         file_path = ModelDownloader.get_file_path(ModelID.RTDETR_INT8_ONNX, 'detector-v4-s_int8.onnx')
         providers = get_providers(self.device)
         self.session = make_session(file_path, sess_options=_make_rtdetr_session_options(), providers=providers)
 
+    def close(self) -> None:
+        """Release the ONNX session once the Page request has finished."""
+        session, self.session = self.session, None
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
+
     def detect(self, image: np.ndarray) -> list[TextBlock]:
+        if self.session is None:
+            self.initialize()
         bubble_boxes, text_boxes = self.image_slicer.process_slices_for_detection(
             image, self._detect_single_image
         )

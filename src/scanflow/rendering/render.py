@@ -52,7 +52,7 @@ def is_vertical_language_code(lang_code: str | None) -> bool:
     if not lang_code:
         return False
     code = lang_code.lower()
-    return code in {"zh-cn", "zh-tw", "ja"}
+    return code in {"zh", "zh-cn", "zh-hans", "zh-tw", "zh-hant", "ja"}
 
 def is_vertical_block(blk, lang_code: str | None) -> bool:
     """Return True if this block should be rendered vertically.
@@ -245,7 +245,11 @@ def get_best_render_area(blk_list: List[TextBlock], img, inpainted_img=None):
     for blk in blk_list:
         if blk.text_class == 'text_bubble' and blk.bubble_xyxy is not None:
             
-            if blk.source_lang_direction == 'vertical':
+            is_vertical = (
+                getattr(blk, "direction", "") == "vertical"
+                or blk.source_lang_direction == "vertical"
+            )
+            if is_vertical:
                 text_draw_bounds = shrink_bbox(blk.bubble_xyxy, shrink_percent=0.3)
                 bdx1, bdy1, bdx2, bdy2 = text_draw_bounds
                 blk.xyxy[:] = [bdx1, bdy1, bdx2, bdy2]
@@ -463,7 +467,7 @@ def wrap_blocks_for_rendering(
     for blk in blk_list:
         _, _, width, height = blk.xywh
         translation = blk.translation
-        if not translation or len(translation) == 1:
+        if not translation or not translation.strip():
             continue
 
         vertical = is_vertical_block(blk, trg_lng_cd)
