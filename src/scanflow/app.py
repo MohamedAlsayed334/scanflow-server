@@ -15,6 +15,7 @@ from .detection.page_detection import (
     SUPPORTED_PAGE_FORMATS,
     InvalidPageError,
 )
+from .jobs import JobManager, JobQueueFullError, JobRecord
 from .languages import SUPPORTED_SOURCE_LANGS, SUPPORTED_TARGET_LANGS
 from .pipeline.translation_pipeline import (
     TranslationPipeline,
@@ -30,6 +31,36 @@ class HealthResponse(BaseModel):
     status: str
     models: str
     provider: str
+
+
+class JobSubmittedResponse(BaseModel):
+    """Accepted response returned by ``POST /v2/jobs``."""
+
+    job_id: str
+    status: str
+    status_url: str
+    result_url: str
+
+
+class JobStatusResponse(BaseModel):
+    """Status snapshot returned by ``GET /v2/jobs/{job_id}``."""
+
+    job_id: str
+    status: str
+    stage: str
+    created_at: str
+    updated_at: str
+    error: str | None = None
+    detected_source_lang: str | None = None
+    text_block_count: int | None = None
+    result_url: str | None = None
+
+
+class JobDeleteResponse(BaseModel):
+    """Response returned by ``DELETE /v2/jobs/{job_id}``."""
+
+    job_id: str
+    status: str
 
 
 def _provider_is_configured(config: Config) -> bool:
@@ -66,12 +97,62 @@ def _valid_page_upload(data: bytes, max_upload_bytes: int) -> bool:
     return True
 
 
+async def _parse_translation_request(
+    *,
+    file: UploadFile | None,
+    target_lang: str | None,
+    source_lang: str | None,
+    extra_context: str | None,
+    max_upload_bytes: int,
+) -> TranslationRequest:
+    """Validate multipart fields and Page upload before running or queueing."""
+    if (
+        file is None
+        or target_lang not in SUPPORTED_TARGET_LANGS
+        or (source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS)
+    ):
+        raise HTTPException(status_code=400, detail="invalid Page translation request")
+
+    page_bytes = await file.read(max_upload_bytes + 1)
+    if not _valid_page_upload(page_bytes, max_upload_bytes):
+        raise HTTPException(status_code=400, detail="invalid Page upload")
+
+    return TranslationRequest(
+        page_bytes=page_bytes,
+        target_lang=target_lang,
+        source_lang=source_lang,
+        extra_context=extra_context or None,
+    )
+
+
+def _job_status_response(job: JobRecord) -> JobStatusResponse:
+    return JobStatusResponse(
+        job_id=job.job_id,
+        status=job.status,
+        stage=job.stage,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+        error=job.error,
+        detected_source_lang=job.detected_source_lang,
+        text_block_count=job.text_block_count,
+        result_url=f"/v2/jobs/{job.job_id}/result" if job.status == "completed" else None,
+    )
+
+
 def create_app(
-    config: Config | None = None, *, pipeline: TranslationPipeline | None = None
+    config: Config | None = None,
+    *,
+    pipeline: TranslationPipeline | None = None,
+    job_manager: JobManager | None = None,
 ) -> FastAPI:
-    """Build the FastAPI application and its Page translation endpoint."""
+    """Build the FastAPI application and its Page translation endpoints."""
     settings = config or Config.from_env()
     active_pipeline = pipeline or TranslationPipeline(settings)
+    active_jobs = job_manager or JobManager(
+        active_pipeline,
+        max_queued_jobs=settings.max_queued_jobs,
+        job_ttl_seconds=settings.job_ttl_seconds,
+    )
     bearer_scheme = HTTPBearer(auto_error=False)
     api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
@@ -105,6 +186,7 @@ def create_app(
     )
     app.state.config = settings
     app.state.pipeline = active_pipeline
+    app.state.job_manager = active_jobs
 
     @app.get(
         "/health",
@@ -173,25 +255,15 @@ def create_app(
             description="Optional Script or context hint for the translator.",
         ),
     ) -> Response:
-        if (
-            file is None
-            or target_lang not in SUPPORTED_TARGET_LANGS
-            or (source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS)
-        ):
-            raise HTTPException(status_code=400, detail="invalid Page translation request")
-
-        page_bytes = await file.read(settings.max_upload_bytes + 1)
-        if not _valid_page_upload(page_bytes, settings.max_upload_bytes):
-            raise HTTPException(status_code=400, detail="invalid Page upload")
+        request = await _parse_translation_request(
+            file=file,
+            target_lang=target_lang,
+            source_lang=source_lang,
+            extra_context=extra_context,
+            max_upload_bytes=settings.max_upload_bytes,
+        )
         try:
-            result = active_pipeline.translate(
-                TranslationRequest(
-                    page_bytes=page_bytes,
-                    target_lang=target_lang,
-                    source_lang=source_lang,
-                    extra_context=extra_context or None,
-                )
-            )
+            result = active_pipeline.translate(request)
         except InvalidPageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TranslationPipelineError as exc:
@@ -205,6 +277,128 @@ def create_app(
                 "X-Text-Block-Count": str(result.text_block_count),
             },
         )
+
+    @app.post(
+        "/v2/jobs",
+        status_code=202,
+        response_model=JobSubmittedResponse,
+        summary="Enqueue an async Page translation job",
+        responses={
+            400: {"description": "The Page translation request or upload is invalid."},
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            503: {"description": "The async job queue is currently full."},
+        },
+    )
+    async def submit_job(
+        _: None = Depends(_require_api_token),
+        file: UploadFile | None = File(default=None, description="The Page image to translate."),
+        target_lang: str | None = Form(
+            default=None, description="Target language code for the translation."
+        ),
+        source_lang: str | None = Form(
+            default=None,
+            description=("Optional Source language code; detected automatically when omitted."),
+        ),
+        extra_context: str | None = Form(
+            default=None,
+            description="Optional Script or context hint for the translator.",
+        ),
+    ) -> JobSubmittedResponse:
+        request = await _parse_translation_request(
+            file=file,
+            target_lang=target_lang,
+            source_lang=source_lang,
+            extra_context=extra_context,
+            max_upload_bytes=settings.max_upload_bytes,
+        )
+        try:
+            job = active_jobs.submit(request)
+        except JobQueueFullError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return JobSubmittedResponse(
+            job_id=job.job_id,
+            status=job.status,
+            status_url=f"/v2/jobs/{job.job_id}",
+            result_url=f"/v2/jobs/{job.job_id}/result",
+        )
+
+    @app.get(
+        "/v2/jobs/{job_id}",
+        response_model=JobStatusResponse,
+        summary="Get async Page translation job status",
+        responses={
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            404: {"description": "The job ID was not found or has expired."},
+        },
+    )
+    def get_job_status(job_id: str, _: None = Depends(_require_api_token)) -> JobStatusResponse:
+        job = active_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return _job_status_response(job)
+
+    @app.get(
+        "/v2/jobs/{job_id}/result",
+        response_class=Response,
+        summary="Fetch completed async Page translation PNG",
+        responses={
+            200: {
+                "description": "The translated Page rendered as a PNG.",
+                "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}},
+                "headers": {
+                    "X-Detected-Source-Lang": {
+                        "description": "Source language detected for the Page.",
+                        "schema": {"type": "string"},
+                    },
+                    "X-Text-Block-Count": {
+                        "description": "Number of Text blocks translated on the Page.",
+                        "schema": {"type": "integer"},
+                    },
+                },
+            },
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            404: {"description": "The job ID was not found or has expired."},
+            409: {"description": "The job is not completed yet or was cancelled."},
+            422: {"description": "No Text blocks or source text were detected on the Page."},
+            504: {"description": "The request timed out or the translation provider failed."},
+        },
+    )
+    def get_job_result(job_id: str, _: None = Depends(_require_api_token)) -> Response:
+        job = active_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        if job.status in {"queued", "running", "cancelled"}:
+            raise HTTPException(status_code=409, detail=f"job is {job.status}")
+        if job.status == "failed":
+            raise HTTPException(
+                status_code=job.error_status_code or 500,
+                detail=job.error or "Page translation failed",
+            )
+        if job.png_bytes is None:
+            raise HTTPException(status_code=500, detail="completed job result is unavailable")
+        return Response(
+            content=job.png_bytes,
+            media_type="image/png",
+            headers={
+                "X-Detected-Source-Lang": job.detected_source_lang or "",
+                "X-Text-Block-Count": str(job.text_block_count or 0),
+            },
+        )
+
+    @app.delete(
+        "/v2/jobs/{job_id}",
+        response_model=JobDeleteResponse,
+        summary="Cancel a queued job or delete a finished job",
+        responses={
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            404: {"description": "The job ID was not found or has expired."},
+        },
+    )
+    def delete_job(job_id: str, _: None = Depends(_require_api_token)) -> JobDeleteResponse:
+        job = active_jobs.cancel_or_delete(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return JobDeleteResponse(job_id=job.job_id, status=job.status)
 
     return app
 

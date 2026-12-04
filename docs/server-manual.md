@@ -199,9 +199,11 @@ These are the exact names, defaults, and meanings read by `src/scanflow/config.p
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | `Config` | Base URL for the default provider. The adapter appends `/chat/completions`. |
 | `OPENAI_MODEL` | `gpt-4o-mini` | `Config` | Model name sent to the chat-completions endpoint. |
 | `OPENAI_API_KEY` | unset / `None` | `Config` | API key for the default provider. An empty value is treated as unset. Required for a healthy default provider. |
-| `API_TOKEN` | unset / `None` | `Config` | Optional bearer/API-key token protecting `POST /translate-image`. When set, clients must send `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. An empty value is treated as unset (unauthenticated). `GET /health`, `/docs`, and `/openapi.json` stay public. |
+| `API_TOKEN` | unset / `None` | `Config` | Optional bearer/API-key token protecting translation endpoints (`/translate-image`, `/v2/jobs*`). When set, clients must send `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. An empty value is treated as unset (unauthenticated). `GET /health`, `/docs`, and `/openapi.json` stay public. |
 | `REQUEST_TIMEOUT_SECONDS` | `120.0` | `Config` | Hard wall-clock budget for a whole Page translation, also used as the provider HTTP client timeout. |
 | `MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | `Config` | Maximum multipart Page size in bytes. The endpoint reads at most this many bytes plus one. |
+| `JOB_TTL_SECONDS` | `3600.0` | `Config` | Retention time in seconds for completed, failed, or cancelled `/v2/jobs` records before eviction. |
+| `MAX_QUEUED_JOBS` | `32` | `Config` | Maximum active (`queued` + `running`) async jobs allowed before `POST /v2/jobs` returns `503`. |
 | `HOST` | `127.0.0.1` | CLI (`main.py`) | Default bind address when `--host` is not supplied. Not part of `Config`. |
 | `PORT` | `8000` | CLI (`main.py`) | Default bind port when `--port` is not supplied. Not part of `Config`. |
 

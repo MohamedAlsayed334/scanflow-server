@@ -66,6 +66,8 @@ class Config:
     request_timeout_seconds: float
     max_upload_bytes: int
     api_token: str | None = None
+    job_ttl_seconds: float = 3600.0
+    max_queued_jobs: int = 32
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -82,4 +84,6 @@ class Config:
             request_timeout_seconds=_float_env("REQUEST_TIMEOUT_SECONDS", 120.0),
             max_upload_bytes=_int_env("MAX_UPLOAD_BYTES", 20 * 1024 * 1024),
             api_token=api_token,
+            job_ttl_seconds=_float_env("JOB_TTL_SECONDS", 3600.0),
+            max_queued_jobs=_int_env("MAX_QUEUED_JOBS", 32),
         )

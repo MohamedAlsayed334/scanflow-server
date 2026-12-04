@@ -115,6 +115,37 @@ Unexpected unhandled failures return `500`; treat those as bugs rather than part
 A request that returns an error never returns a partial PNG. The pipeline holds the response until
 the complete rendered Page exists, and a timed-out worker's result is discarded.
 
+## Async job queue (`/v2/jobs`)
+
+For slow CPU Pages or clients that prefer non-blocking polling, submit a Page to the bounded
+single-worker queue (one Page runs at a time to stay within ~800 MiB free RAM):
+
+| Route | Purpose |
+|---|---|
+| `POST /v2/jobs` | Validate upload (`file`, `target_lang`, optional `source_lang` and `extra_context`), enqueue job, and return `202 Accepted` with `job_id`, `status_url`, and `result_url` (`503` if queue is full). |
+| `GET /v2/jobs/{job_id}` | Poll job `status` (`queued`, `running`, `completed`, `failed`, `cancelled`), `stage`, timestamps, `error`, and `result_url`. |
+| `GET /v2/jobs/{job_id}/result` | Fetch the rendered `image/png` with `X-Detected-Source-Lang` and `X-Text-Block-Count` headers (`409` while still running/queued/cancelled, or the pipeline failure code `422`/`504` on failure). |
+| `DELETE /v2/jobs/{job_id}` | Cancel a queued/running job or remove a finished job record. |
+
+When `API_TOKEN` is configured, all `/v2/jobs*` endpoints require the same `Authorization: Bearer`
+or `X-API-Key` header as `POST /translate-image`.
+
+```bash
+# 1. Enqueue
+JOB_ID=$(curl -sS -X POST http://127.0.0.1:8000/v2/jobs \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -F "file=@page.png;type=image/png" \
+  -F "target_lang=ar" | python3 -c "import sys, json; print(json.load(sys.stdin)['job_id'])")
+
+# 2. Poll
+curl -sS -H "Authorization: Bearer $API_TOKEN" "http://127.0.0.1:8000/v2/jobs/$JOB_ID"
+
+# 3. Download PNG when status == "completed"
+curl -sS -D translated.headers -o translated.png \
+  -H "Authorization: Bearer $API_TOKEN" \
+  "http://127.0.0.1:8000/v2/jobs/$JOB_ID/result"
+```
+
 
 ## Client CLI
 
