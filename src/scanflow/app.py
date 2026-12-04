@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import hmac
 from contextlib import suppress
 from io import BytesIO
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
 from fastapi.responses import JSONResponse, Response
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
@@ -70,6 +72,27 @@ def create_app(
     """Build the FastAPI application and its Page translation endpoint."""
     settings = config or Config.from_env()
     active_pipeline = pipeline or TranslationPipeline(settings)
+    bearer_scheme = HTTPBearer(auto_error=False)
+    api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+    def _require_api_token(
+        credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+        api_key: str | None = Security(api_key_header),
+    ) -> None:
+        if settings.api_token is None:
+            return
+        provided = None
+        if credentials is not None and credentials.scheme.lower() == "bearer":
+            provided = credentials.credentials
+        if provided is None and api_key is not None:
+            provided = api_key
+        if provided is None or not hmac.compare_digest(provided, settings.api_token):
+            raise HTTPException(
+                status_code=401,
+                detail="invalid or missing API token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     app = FastAPI(
         title="scanflow-server",
         version="0.1.0",
@@ -123,6 +146,9 @@ def create_app(
                 },
             },
             400: {"description": "The Page translation request or upload is invalid."},
+            401: {
+                "description": "Missing or invalid API token when API_TOKEN is configured.",
+            },
             422: {
                 "description": (
                     "No Text blocks or source text were detected on the Page, "
@@ -133,6 +159,7 @@ def create_app(
         },
     )
     async def translate_image(
+        _: None = Depends(_require_api_token),
         file: UploadFile | None = File(default=None, description="The Page image to translate."),
         target_lang: str | None = Form(
             default=None, description="Target language code for the translation."

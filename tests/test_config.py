@@ -18,6 +18,7 @@ ENV_KEYS = (
     "OPENAI_MODEL",
     "REQUEST_TIMEOUT_SECONDS",
     "MAX_UPLOAD_BYTES",
+    "API_TOKEN",
 )
 
 
@@ -39,6 +40,7 @@ def test_from_env_defaults_to_the_offline_safe_offscreen_platform(
     assert config.openai_api_key is None
     assert config.request_timeout_seconds == 120.0
     assert config.max_upload_bytes == 20 * 1024 * 1024
+    assert config.api_token is None
 
 
 def test_from_env_reads_provider_and_upload_limits(
@@ -69,6 +71,22 @@ def test_from_env_treats_an_empty_api_key_as_unconfigured(
     monkeypatch.setenv("OPENAI_API_KEY", "")
 
     assert Config.from_env().openai_api_key is None
+
+
+def test_from_env_reads_api_token_when_set(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("API_TOKEN", "secret-token")
+
+    assert Config.from_env().api_token == "secret-token"
+
+
+def test_from_env_treats_empty_api_token_as_none(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("API_TOKEN", "")
+
+    assert Config.from_env().api_token is None
 
 
 @pytest.mark.parametrize(

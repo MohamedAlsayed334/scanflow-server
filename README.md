@@ -83,6 +83,18 @@ curl -sS -D translated.headers -o translated.png \
 cat translated.headers
 ```
 
+If the server has `API_TOKEN` set, include either an auth header:
+
+```bash
+curl -sS -D translated.headers -o translated.png \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -F "file=@page.png;type=image/png" \
+  -F "target_lang=ar" \
+  http://127.0.0.1:8000/translate-image
+```
+
+or `-H "X-API-Key: $API_TOKEN"`. `GET /health`, `/docs`, and `/openapi.json` do not require a token.
+
 A successful response is `image/png`, with `X-Detected-Source-Lang` and `X-Text-Block-Count`
 headers. Omit `source_lang` to auto-detect it, or set `source_lang` to `en`, `zh`, or `ja`.
 `target_lang` is required and must be `en` or `ar`.

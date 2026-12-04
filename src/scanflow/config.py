@@ -65,11 +65,13 @@ class Config:
     openai_api_key: str | None
     request_timeout_seconds: float
     max_upload_bytes: int
+    api_token: str | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         api_key = os.environ.get("OPENAI_API_KEY") or None
+        api_token = os.environ.get("API_TOKEN") or None
         return cls(
             model_dir=Path(os.environ.get("MODEL_DIR", "./models")),
             qt_qpa_platform=os.environ["QT_QPA_PLATFORM"],
@@ -79,4 +81,5 @@ class Config:
             openai_api_key=api_key,
             request_timeout_seconds=_float_env("REQUEST_TIMEOUT_SECONDS", 120.0),
             max_upload_bytes=_int_env("MAX_UPLOAD_BYTES", 20 * 1024 * 1024),
+            api_token=api_token,
         )
