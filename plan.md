@@ -1,113 +1,86 @@
-# Plan: Image-to-Image Translation Server
+# Plan: scanflow-server v2 Roadmap & Architecture
 
-## Context
+## Status Summary (v1 Shipped)
 
-Build a backend server that accepts a comic/manga page image and returns the same page with the
-original text removed and the translated text rendered in its place. The sibling `scanflow/` repo
-is a reference only: use it to learn which models and algorithms work, copy and adapt the parts
-that save work, and keep this repository standalone. Nothing in this plan depends on the
-`scanflow/` folder at runtime.
+v1 of `scanflow-server` is implemented and verified on `main`:
 
-This plan was produced by a `grill-me` interview and refined by `grill-with-docs`. The refinements
-below settle the remaining decisions and contradictions found by reading the reference code. Those
-settled decisions (8, 9 and the corrections to OCR/health behavior) predate implementation, so this
-file is the spec source of truth; implementation tickets that still show earlier wording are stale
-and must be reconciled to it.
+- **Synchronous HTTP API**: `GET /health` and `POST /translate-image` (PNG/JPEG/WebP up to 20 MB, resized to `<=1600 px` on the long side, 120s hard wall-clock budget).
+- **CPU-only ONNX Pipeline** (one stage loaded at a time to fit ~800 MiB free RAM):
+  1. Decode, validate, and resize Page (`detection/page_detection.py`).
+  2. Bubble + Text block detection via RT-DETR ONNX (`detector-v4-s_int8.onnx`).
+  3. Script detection via OSD LSTM (`osd_lstm.onnx`) when `source_lang` is omitted (`en`, `zh`, `ja`).
+  4. Script-routed OCR (`PPOCR-en`, `PPOCR-zh` PP-OCRv6 small, `MangaOCR` mobile ONNX, and `PPOCR-ja` for large Japanese Free text).
+  5. Translation via the `Translator` protocol (default OpenAI-compatible REST adapter, or custom import path via `TRANSLATOR_PROVIDER`).
+  6. Text mask generation + LaMa ONNX inpainting (`lama-manga-dynamic.onnx`).
+  7. Offscreen Qt rendering (`QT_QPA_PLATFORM=offscreen`) with bubble-aware word wrap, outlines, rotation, and Arabic RTL shaping, returning PNG with `X-Detected-Source-Lang` and `X-Text-Block-Count`.
+- **Verification**: Offline unit + stubbed end-to-end API suite (`pytest`) and `ruff` linting, plus the real-weight checklist in [docs/manual-verification.md](docs/manual-verification.md).
 
-## Decisions
+Terminology follows [GLOSSARY.md](GLOSSARY.md); module reuse follows [ADR-0001](docs/adr/0001-adapt-scanflow.md).
 
-| # | Decision |
-|---|---|
-| 1 | Full clean + render: erase original text (inpainting), draw translation in place. No text-only output, no plain overlay. |
-| 2 | CPU-only, Python 3.12 virtualenv via `uv`. Models are loaded one stage at a time to fit ~800 MB free RAM. Input is capped at 1600 px on the long side. Docker is a deployment artifact only; it is not tested locally. |
-| 3 | Synchronous API in v1: `POST` image, wait, receive PNG. 120-second hard wall clock. Async job queue is a v2 ticket. |
-| 4 | Source languages: English, Chinese, Japanese. Target languages: English, Arabic. |
-| 5 | `source_lang` is an optional request parameter. If provided, use it directly; if omitted, detect it. |
-| 6 | Translation is behind a provider-agnostic `Translator` interface. The default adapter is OpenAI-compatible and configured by env vars (base URL, model, key). Users can register custom providers by import path via `TRANSLATOR_PROVIDER=my_pkg.MyTranslator`, with no core code edits. The key is never stored in the repo. Tests use a stub provider. |
-| 7 | All rendering cases are in v1: bubble-aware fitting, outlines, rotated boxes, vertical CJK, and Arabic RTL/shaping. Vertical CJK is covered by isolated layout tests that force a `zh` target internally; `zh`/`ja` are not added to the public API. |
-| 8 | This repository (`MohamedAlsayed334/scanflow-server`) is the target repo. Specs and phase-ordered tickets are filed as GitHub issues with `gh`, using `ready-for-agent` labels and native blocked-by links. |
-| 9 | Reuse rule: copy and edit scanflow source where it saves real work, including `imkit/`, the model downloader, detection utilities, and the Qt rendering files. Strip GUI/Torch coupling. The result stands alone with no runtime dependency on `scanflow/`. Recorded as ADR-0001. |
-| 10 | Keep the `scanflow/` folder as reference. Deletion is deferred to the user. |
-| 11 | Do not copy a `LICENSE` or `NOTICE` file into this repo (both repos are owned by the same author). |
-| 12 | Canonical vocabulary is in root `GLOSSARY.md`: Page, Text block, Bubble, Free text, Script, Source language. Response headers are `X-Detected-Source-Lang` and `X-Text-Block-Count`; the count is text blocks actually rendered (blocks with empty OCR/translation excluded). |
-| 13 | OCR follows scanflow exactly: route each text block by script (Latin → PPOCR-en, Han → PPOCR-zh, Japanese → MangaOCR mobile), with the large-Japanese-free-text override to PPOCR-ja. PPOCR confidences are discarded and MangaOCR emits no score; there is no cross-engine confidence retry in v1. |
-| 14 | Failure contract: `400` for invalid input, `422` when no text is detected, `504` for timeout or translation failure, no partial image. Models are unloaded after each request. |
-| 15 | Upload limits: PNG/JPEG/WebP up to 20 MB; long side auto-resized to ≤1600 px. Empty, corrupt, oversized, or other formats return `400`. |
-| 16 | `GET /health` returns `200` with per-stage status (`models: not_loaded`, `provider: configured`) when the configured provider reports itself ready via `Translator.is_configured()`; otherwise `503`. The OpenAI-compatible adapter checks for its API key; custom providers decide their own readiness. |
-| 17 | Acceptance bar: unit tests plus a stubbed end-to-end API smoke test (stub provider and stubbed heavy stages). Real-model verification is a documented manual check, not a CI gate. |
-| 18 | Noto Sans and Noto Naskh Arabic are installed in the Dockerfile and documented as a system requirement for local runs. Font binaries are not committed. |
-| 19 | Package layout is `src/scanflow/` with domain folders (`detection/`, `ocr/`, `inpainting/`, `rendering/`, `translation/`, `pipeline/`, `utils/`, `imkit/`). There is no `reuse/` folder and no `scanflow_server/` package nested inside `scanflow-server/`. This supersedes the earlier path in scaffold ticket #2. |
+---
 
-## Glossary
+## Phase 0: Repository Cleanup, Ergonomics & Documentation (Current Focus)
 
-See `GLOSSARY.md` at the repo root. New service code, APIs, and tickets use those terms verbatim;
-copied algorithm modules keep upstream identifiers to preserve proven behavior (see ADR-0001).
+Before building v2 features, clean up the structure, usability, and docs so the server is easy to run, understand, and extend:
 
-## Service contract
+1. **Package & Architecture Cleanup**
+   - Separate orchestration (`src/scanflow/pipeline/`) from inpainting domain logic (`src/scanflow/inpainting/`): move `pipeline/inpainting.py` and `pipeline/inpainting_boxes.py` into `inpainting/` (`handler.py` and `boxes.py`), leaving `pipeline/inpainting_stage.py` as the thin pipeline stage adapter.
+   - Make `MODEL_DIR` resolution dynamic at runtime (`get_models_dir()` / `get_model_path()`) instead of freezing `models_base_dir` at module import time.
+2. **Server Ergonomics & OpenAPI Polish**
+   - Add a `scanflow-server` console script entry point in `pyproject.toml` alongside `python -m scanflow.main`.
+   - Support `--host`, `--port`, `--env-file`, `--stub`, and `--reload` flags, plus optional `.env` auto-loading without overriding explicit environment variables.
+   - Enrich `/docs` (Swagger UI / OpenAPI) with parameter descriptions, response header docs, status code documentation, and a typed `/health` schema.
+3. **Complete User & Developer Documentation**
+   - Make [README.md](README.md) a clear, friendly quickstart (stub mode, OpenAI mode, Docker, first request).
+   - Add [docs/server-manual.md](docs/server-manual.md) (installation, fonts, `.env`, running the server, model cache, custom providers, troubleshooting).
+   - Add [docs/api-reference.md](docs/api-reference.md) (`curl`, Python, and JS request examples, headers, error codes).
+   - Add [docs/architecture.md](docs/architecture.md) (pipeline diagram, module map, memory lifecycle).
+   - Keep [docs/manual-verification.md](docs/manual-verification.md) as the manual real-weight release gate.
 
-- `POST /translate-image`
-  - multipart fields: `file` (image), `target_lang` (required: `en` | `ar`), `source_lang` (optional: `en` | `zh` | `ja`), `extra_context` (optional; passed to the translator, never rendered).
-  - response: `image/png`, with headers `X-Detected-Source-Lang` and `X-Text-Block-Count`.
-- `GET /health`: model and provider readiness as described in decision 16.
-- Errors: `400` invalid input, `422` no text detected, `504` timeout/translation failure.
+---
 
-## Pipeline (all stages in v1)
+## v2 Roadmap
 
-```
-image upload
-  → decode + validate (PNG/JPEG/WebP, <=20 MB) + resize (long side <= 1600 px)
-  → bubble + text detection (RT-DETR ONNX: detector-v4-s_int8.onnx, 640x640, conf 0.3)
-  → script detection (only when source_lang omitted): OSD LSTM → Latin/Han/Japanese_vert → en/zh/ja
-  → OCR routing: Latin -> PPOCR-en, Han -> PPOCR-zh (PP-OCRv6 small rec),
-                  Japanese -> MangaOCR mobile ONNX,
-                  large Japanese free text -> PPOCR-ja
-  → translation through provider interface -> EN / AR text
-  → text mask -> LaMa ONNX inpainting (lama-manga-dynamic.onnx)
-  → Qt renderer (offscreen): fitting, outlines, RTL Arabic, rotated boxes, vertical CJK (test hook)
-  → PNG response
-```
+All v2 features preserve the core runtime invariants: **CPU-only ONNX Runtime**, **single-stage model residency** (~800 MiB RAM cap), **no partial PNGs on failure**, and **offline stubbed CI tests**.
 
-## Reuse strategy
+### v2.1 — CLI Helper & Full `.env` Ergonomics
+- **Goal**: Make local development, testing, and scripted usage effortless.
+- **Scope**:
+  - Built-in `.env` loading across CLI and server entry points (explicit environment variables always win).
+  - Client/utility CLI (e.g., `scanflow-translate`) to submit Pages to a running server or run a local single-page check in stub/real mode without hand-crafting `curl` flags.
+  - Pre-flight check command (`--check` / `doctor`) verifying fonts (`Noto Sans`, `Noto Naskh Arabic`), provider configuration, and `MODEL_DIR` writeability.
 
-Adapted from scanflow: detection engines and factories (`modules/detection/`), OCR engines,
-factories and processor (`modules/ocr/`), script detector, `TextBlock` data model, mask utilities,
-inpainting handler and LaMa wrapper, `pyside_word_wrap`, `VerticalTextDocumentLayout` +
-`metrics.py`, `TextBlockItem` + text item properties, `ImageSaveRenderer`, local `imkit/`, model
-downloader and model URLs/hashes. Qt remains a rendering dependency with
-`QT_QPA_PLATFORM=offscreen`.
+### v2.2 — Async Job Queue API
+- **Goal**: Remove the 120-second synchronous HTTP wall-clock timeout for slow CPU Pages and allow clients to poll safely.
+- **Scope**:
+  - Keep `POST /translate-image` working for synchronous callers.
+  - Add async job endpoints:
+    - `POST /v2/jobs` — validate upload and enqueue a translation job; return `202 Accepted` with `job_id` and status URL.
+    - `GET /v2/jobs/{job_id}` — return job state (`queued`, `running`, `completed`, `failed`, `cancelled`), current pipeline stage, timestamps, and error detail on failure.
+    - `GET /v2/jobs/{job_id}/result` — return the finished PNG with `X-Detected-Source-Lang` and `X-Text-Block-Count` headers.
+    - `DELETE /v2/jobs/{job_id}` — cancel a queued job or clean up finished artifacts.
+  - Bounded single-worker execution queue (one Page at a time so CPU memory stays within ~800 MiB) with configurable job TTL and disk/memory store cleanup.
 
-New code: FastAPI app, orchestration service, env-based config, translator interface, OpenAI
-adapter and custom-provider loader, request validation, error handling, and tests.
+### v2.3 — Batch & Multi-Page Translation
+- **Goal**: Translate multi-page comic chapters cleanly without exhausting RAM.
+- **Scope**:
+  - Accept multi-file uploads or `.zip`/`.cbz` archives in an async batch job (`POST /v2/batches` or multi-Page job payload).
+  - Track per-Page progress (`completed_pages / total_pages`) and isolate per-Page errors without losing already-completed Pages (or fail-fast mode via request option).
+  - Process Pages strictly sequentially, releasing ONNX sessions between stages and between Pages.
+  - Optional shared chapter/page context (`extra_context`) and return translated Pages as a `.zip`/`.cbz` archive.
 
-Runtime model paths come from an env-configurable model directory, never a hard-coded
-`Scanflow` user-data directory. GUI-only code (`QSettings`, project state, signals, Torch paths,
-batch/webtoon processors) is not copied.
+### v2.4 — Cross-Engine OCR Retry & Expanded Languages
+- **Goal**: Improve OCR recall on difficult typography and broaden supported source/target languages.
+- **Scope**:
+  - **Confidence-aware OCR retry**: Preserve and evaluate OCR confidence scores where available; when a Text block yields empty text or low confidence, retry with the secondary OCR engine/script fallback before dropping the block.
+  - **Expanded languages**: Evaluate and expose additional source languages already supported by PPOCR (`ko`, `ru`, additional Latin scripts) and additional target languages in the public contract (including exposing vertical CJK rendering when `zh`/`ja` targets are enabled).
+  - **Structured translation batching**: Optional context-window / glossary hints per batch to keep character names and terms consistent across Text blocks and Pages.
 
-## Runtime constraints
+---
 
-- ~2 CPUs, ~1.9 GiB RAM (~800 MiB free), 2 GiB swap, 81 GiB disk free.
-- Python 3.12 virtualenv via `uv`; ONNX Runtime on CPU; `QT_QPA_PLATFORM=offscreen`.
-- Models are downloaded lazily at first use, loaded one stage at a time, and released after use.
-- No GPU, no local Docker testing.
+## Guardrails & Non-Goals
 
-## Accepted tradeoffs
-
-- A page may take 30–120 seconds; no async queue in v1.
-- Output quality depends on public model weights and installed fonts.
-- Vertical CJK rendering is implemented and unit-tested in isolation but cannot be triggered by
-  the public API, whose targets are `en`/`ar`.
-- The concrete translation provider and API key are chosen later; only the interface and the
-  OpenAI-compatible default adapter are fixed.
-- No cross-engine OCR retry in v1; scanflow never implemented one.
-
-## Remaining unknowns and owners
-
-- **User:** concrete translation provider/model and API key; when to delete the `scanflow/`
-  reference folder.
-- **Implementation owner:** font packaging, memory-safe model lifecycle, failure behavior, tests.
-
-## Next steps
-
-1. Spec and phase-ordered tickets are filed in GitHub Issues.
-2. Implement tickets in phase order against the spec.
-3. Delete the reference repo only when the user decides.
+- **No runtime dependency on the sibling `scanflow/` folder**: keep `scanflow-server` 100% standalone.
+- **No GPU requirement**: all inference paths remain CPU ONNX Runtime.
+- **No weights, fonts, or API keys committed**: models live in `MODEL_DIR`, fonts come from OS packages, secrets come from env / `.env`.
+- **Docker remains a deployment artifact**: CI verifies offline with `pytest` and `ruff`; real weights are checked via [docs/manual-verification.md](docs/manual-verification.md).
