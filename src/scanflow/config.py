@@ -4,9 +4,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_TRANSLATOR = (
-    "scanflow.translation.openai_adapter.OpenAICompatibleTranslator"
-)
+DEFAULT_TRANSLATOR = "scanflow.translation.openai_adapter.OpenAICompatibleTranslator"
 
 
 def _float_env(name: str, default: float) -> float:
@@ -17,6 +15,42 @@ def _float_env(name: str, default: float) -> float:
 def _int_env(name: str, default: int) -> int:
     value = os.environ.get(name)
     return int(value) if value is not None else default
+
+
+def load_env_file(env_path: Path | None = None) -> Path | None:
+    """Load simple ``KEY=VALUE`` pairs into ``os.environ``.
+
+    Explicit environment variables always win over values from the file. When
+    ``env_path`` is omitted, a ``.env`` file in the working directory is used if
+    present.
+    """
+    if env_path is None:
+        env_path = Path(".env")
+        if not env_path.exists():
+            return None
+    else:
+        env_path = Path(env_path)
+        if not env_path.exists():
+            raise FileNotFoundError(env_path)
+
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+    return env_path
 
 
 @dataclass(frozen=True)
@@ -39,12 +73,8 @@ class Config:
         return cls(
             model_dir=Path(os.environ.get("MODEL_DIR", "./models")),
             qt_qpa_platform=os.environ["QT_QPA_PLATFORM"],
-            translator_provider=os.environ.get(
-                "TRANSLATOR_PROVIDER", DEFAULT_TRANSLATOR
-            ),
-            openai_base_url=os.environ.get(
-                "OPENAI_BASE_URL", "https://api.openai.com/v1"
-            ),
+            translator_provider=os.environ.get("TRANSLATOR_PROVIDER", DEFAULT_TRANSLATOR),
+            openai_base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
             openai_model=os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
             openai_api_key=api_key,
             request_timeout_seconds=_float_env("REQUEST_TIMEOUT_SECONDS", 120.0),

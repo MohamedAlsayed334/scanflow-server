@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 from PIL import Image, ImageOps, PngImagePlugin
 
 from .download_file import download_url_to_file
-from .download import notify_download_event, models_base_dir
+from .download import notify_download_event
+from .paths import get_model_path
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def md5sum(filename):
 
 def get_cache_path_by_url(url):
     parts = urlparse(url)
-    model_dir = os.path.join(models_base_dir, "inpainting")
+    model_dir = str(get_model_path("inpainting"))
     if not os.path.isdir(model_dir):
         os.makedirs(model_dir)
     filename = os.path.basename(parts.path)

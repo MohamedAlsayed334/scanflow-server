@@ -12,9 +12,9 @@ import time
 from scanflow import imkit as imk
 import numpy as np
 
-from ..inpainting import LaMa
-from ..inpainting.schema import Config, HDStrategy
-from ..pipeline.inpainting_boxes import merge_overlapping_padded_boxes
+from . import LaMa
+from .boxes import merge_overlapping_padded_boxes
+from .schema import Config, HDStrategy
 from ..utils.image_utils import (
     build_block_mask_data,
     build_bubble_clip_mask,
@@ -27,13 +27,14 @@ logger = logging.getLogger(__name__)
 FAST_FILL_BUBBLE_INSET = 7
 
 
-def call_inpaint_image(inpainting_handler, image: np.ndarray, mask: np.ndarray, config, blk_list: list | None = None):
+def call_inpaint_image(
+    inpainting_handler, image: np.ndarray, mask: np.ndarray, config, blk_list: list | None = None
+):
     inpaint_image = inpainting_handler.inpaint_image
     try:
         parameters = inspect.signature(inpaint_image).parameters
-        accepts_blk_list = (
-            "blk_list" in parameters
-            or any(param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values())
+        accepts_blk_list = "blk_list" in parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
         )
     except (TypeError, ValueError):
         accepts_blk_list = True
@@ -96,13 +97,17 @@ class InpaintingHandler:
         boxes = [imk.bounding_rect(c) for c in contours]
         merged_boxes = merge_overlapping_padded_boxes(boxes, inpainted_image.shape, pad=8)
         if len(merged_boxes) < len(boxes):
-            logger.info("Inpaint hybrid: merged %d mask contours into %d output patches", len(boxes), len(merged_boxes))
+            logger.info(
+                "Inpaint hybrid: merged %d mask contours into %d output patches",
+                len(boxes),
+                len(merged_boxes),
+            )
         patches = []
         for x1, y1, x2, y2 in merged_boxes:
             w = x2 - x1
             h = y2 - y1
             patch = inpainted_image[y1:y2, x1:x2]
-            patches.append({'bbox': [x1, y1, w, h], 'image': patch.copy()})
+            patches.append({"bbox": [x1, y1, w, h], "image": patch.copy()})
         return patches
 
     def _inpaint_full_image(self, image: np.ndarray, mask: np.ndarray, config):
@@ -115,7 +120,7 @@ class InpaintingHandler:
     def _inpaint_by_patches(self, image: np.ndarray, mask: np.ndarray, config):
         inpainted_image = image.copy()
         contours, _ = imk.find_contours(mask)
-        
+
         if not contours:
             return inpainted_image
 
@@ -127,10 +132,10 @@ class InpaintingHandler:
         for x1, y1, x2, y2 in merged_boxes:
             img_patch = image[y1:y2, x1:x2]
             mask_patch = mask[y1:y2, x1:x2]
-            
+
             patch_inpainted = self.inpainter_cache(img_patch, mask_patch, config)
             inpainted_image[y1:y2, x1:x2] = patch_inpainted
-            
+
         return inpainted_image
 
     def _get_fast_fill_regions(
@@ -171,8 +176,7 @@ class InpaintingHandler:
                 masked_pixels = int(np.count_nonzero(masked_region))
                 masked_in_text_pixels = int(np.count_nonzero(masked_in_text))
                 overlap_ratio = (
-                    masked_in_text_pixels / float(masked_pixels)
-                    if masked_pixels > 0 else 0.0
+                    masked_in_text_pixels / float(masked_pixels) if masked_pixels > 0 else 0.0
                 )
                 if masked_in_text_pixels >= 8 and overlap_ratio >= 0.6:
                     block_background = background_region & block_region
@@ -256,7 +260,9 @@ class InpaintingHandler:
         if background_pixels.shape[0] < 64:
             return None, f"background-too-small:{background_pixels.shape[0]}"
 
-        masked_ratio = float(np.count_nonzero(masked_region)) / float(np.count_nonzero(masked_region | background_region))
+        masked_ratio = float(np.count_nonzero(masked_region)) / float(
+            np.count_nonzero(masked_region | background_region)
+        )
         if masked_ratio > 0.90:
             return None, f"masked-ratio-too-high:{masked_ratio:.3f}"
 
@@ -282,13 +288,15 @@ class InpaintingHandler:
             p10 = np.percentile(cluster, 10, axis=0)
             p90 = np.percentile(cluster, 90, axis=0)
             spread = p90 - p10
-            candidates.append({
-                "count": count,
-                "coverage": count / float(pixels.shape[0]),
-                "median": median,
-                "brightness": float(np.mean(median)),
-                "spread": float(np.max(spread)),
-            })
+            candidates.append(
+                {
+                    "count": count,
+                    "coverage": count / float(pixels.shape[0]),
+                    "median": median,
+                    "brightness": float(np.mean(median)),
+                    "spread": float(np.max(spread)),
+                }
+            )
 
         if not candidates:
             return None, f"no-candidates:min_cluster={min_cluster}"
@@ -296,10 +304,14 @@ class InpaintingHandler:
         candidates.sort(key=lambda item: item["count"], reverse=True)
         largest = candidates[0]
         bright_candidates = [
-            item for item in candidates
-            if item["brightness"] >= 150.0 and item["count"] >= max(min_cluster, int(largest["count"] * 0.12))
+            item
+            for item in candidates
+            if item["brightness"] >= 150.0
+            and item["count"] >= max(min_cluster, int(largest["count"] * 0.12))
         ]
-        selected = max(bright_candidates, key=lambda item: item["count"]) if bright_candidates else largest
+        selected = (
+            max(bright_candidates, key=lambda item: item["count"]) if bright_candidates else largest
+        )
 
         # Check if the selected color dominates the background region, ignoring dark outlines/borders for light bubbles
         selected_brightness = selected["brightness"]
@@ -319,7 +331,10 @@ class InpaintingHandler:
         if neighborhood_coverage < 0.55:
             return None, f"selected-too-low-coverage:coverage={neighborhood_coverage:.3f}"
         if selected["count"] < 96 and selected["coverage"] < 0.03:
-            return None, f"selected-too-small:count={selected['count']},coverage={selected['coverage']:.3f}"
+            return (
+                None,
+                f"selected-too-small:count={selected['count']},coverage={selected['coverage']:.3f}",
+            )
         if selected["spread"] > 48.0:
             return None, f"selected-too-wide:spread={selected['spread']:.3f}"
 
@@ -345,7 +360,10 @@ class InpaintingHandler:
         for idx, block in enumerate(blk_list):
             if getattr(block, "xyxy", None) is None or len(block.xyxy) < 4:
                 continue
-            if getattr(block, "text_class", None) != "text_bubble" or getattr(block, "bubble_xyxy", None) is None:
+            if (
+                getattr(block, "text_class", None) != "text_bubble"
+                or getattr(block, "bubble_xyxy", None) is None
+            ):
                 continue
             bounds = self._get_fast_fill_bounds(block, image)
             if bounds is None:
@@ -355,7 +373,10 @@ class InpaintingHandler:
             if not np.any(residual_crop):
                 continue
             crop_mask = np.where(residual_crop > 0, 255, 0).astype(np.uint8)
-            if getattr(block, "text_class", None) == "text_bubble" and getattr(block, "bubble_xyxy", None) is not None:
+            if (
+                getattr(block, "text_class", None) == "text_bubble"
+                and getattr(block, "bubble_xyxy", None) is not None
+            ):
                 crop_mask = clip_mask_components_to_bubble(
                     crop_mask,
                     bounds,
@@ -364,11 +385,13 @@ class InpaintingHandler:
                     image=image,
                     seed_bbox=block.xyxy,
                 )
-                
+
             initial_overlap = int(np.count_nonzero(crop_mask))
             if initial_overlap <= 0:
                 continue
-            success, reason = self._fast_fill_block(cleaned_image, residual_mask, block, bounds, crop_mask)
+            success, reason = self._fast_fill_block(
+                cleaned_image, residual_mask, block, bounds, crop_mask
+            )
             if not success:
                 fallback_mask, fallback_bounds = build_block_mask_data(
                     image,
@@ -449,17 +472,24 @@ class InpaintingHandler:
         x1, y1, x2, y2 = bounds
         crop = cleaned_image[y1:y2, x1:x2]
         residual_crop = residual_mask[y1:y2, x1:x2]
-        masked_region, background_region = self._get_fast_fill_regions(block, bounds, crop_mask, residual_crop)
+        masked_region, background_region = self._get_fast_fill_regions(
+            block, bounds, crop_mask, residual_crop
+        )
         if masked_region is None or background_region is None:
             return False, "invalid-regions"
 
-        fill_color, color_reason = self._estimate_fast_fill_color(crop, masked_region, background_region)
+        fill_color, color_reason = self._estimate_fast_fill_color(
+            crop, masked_region, background_region
+        )
         if fill_color is None:
             return False, color_reason
 
         fill_region = self._get_associated_residual_components(residual_crop, masked_region)
-        
-        if getattr(block, "text_class", None) == "text_bubble" and getattr(block, "bubble_xyxy", None) is not None:
+
+        if (
+            getattr(block, "text_class", None) == "text_bubble"
+            and getattr(block, "bubble_xyxy", None) is not None
+        ):
             bubble_mask = build_bubble_clip_mask(
                 fill_region.shape[:2],
                 bounds,
@@ -479,9 +509,11 @@ class InpaintingHandler:
         else:
             bubble_mask = None
 
-        soft_mask = imk.gaussian_blur(fill_region.astype(np.uint8) * 255, 1.0).astype(np.float32) / 255.0
+        soft_mask = (
+            imk.gaussian_blur(fill_region.astype(np.uint8) * 255, 1.0).astype(np.float32) / 255.0
+        )
         soft_mask = np.clip(soft_mask, 0.0, 1.0)[..., np.newaxis]
-        
+
         if bubble_mask is not None:
             soft_mask = soft_mask * bubble_mask[..., np.newaxis]
         crop_f = crop.astype(np.float32)
@@ -491,7 +523,9 @@ class InpaintingHandler:
         residual_crop[fill_region] = 0
         return True, color_reason
 
-    def _get_associated_residual_components(self, residual_crop: np.ndarray, masked_region: np.ndarray) -> np.ndarray:
+    def _get_associated_residual_components(
+        self, residual_crop: np.ndarray, masked_region: np.ndarray
+    ) -> np.ndarray:
         residual_binary = (residual_crop > 0).astype(np.uint8)
         if not np.any(residual_binary):
             return masked_region
@@ -503,11 +537,14 @@ class InpaintingHandler:
         if num_labels <= 1:
             return residual_binary > 0
 
-        near_mask = imk.dilate(
-            masked_region.astype(np.uint8),
-            np.ones((17, 17), np.uint8),
-            iterations=1,
-        ) > 0
+        near_mask = (
+            imk.dilate(
+                masked_region.astype(np.uint8),
+                np.ones((17, 17), np.uint8),
+                iterations=1,
+            )
+            > 0
+        )
         overlap = near_mask & (labels > 0)
         overlap_labels = np.unique(labels[overlap])
         if overlap_labels.size == 0:
@@ -515,7 +552,9 @@ class InpaintingHandler:
 
         return np.isin(labels, overlap_labels)
 
-    def _drop_tiny_residual_components(self, mask: np.ndarray, max_component_area: int = 256) -> tuple[np.ndarray, int]:
+    def _drop_tiny_residual_components(
+        self, mask: np.ndarray, max_component_area: int = 256
+    ) -> tuple[np.ndarray, int]:
         if mask is None or not np.any(mask):
             return mask, 0
 
@@ -538,7 +577,9 @@ class InpaintingHandler:
 
         return pruned, dropped_pixels
 
-    def _residual_component_summary(self, mask: np.ndarray) -> tuple[int, int, tuple[int, int, int, int] | None]:
+    def _residual_component_summary(
+        self, mask: np.ndarray
+    ) -> tuple[int, int, tuple[int, int, int, int] | None]:
         if mask is None or not np.any(mask):
             return 0, 0, None
 
@@ -559,8 +600,9 @@ class InpaintingHandler:
         h = int(stats[label, imk.CC_STAT_HEIGHT])
         return num_labels - 1, int(stats[label, imk.CC_STAT_AREA]), (x, y, w, h)
 
-
-    def inpaint_image(self, image: np.ndarray, mask: np.ndarray, config, blk_list: list | None = None) -> np.ndarray:
+    def inpaint_image(
+        self, image: np.ndarray, mask: np.ndarray, config, blk_list: list | None = None
+    ) -> np.ndarray:
         """
         Intelligently chooses between full-image and patch-based inpainting
         based on image size, number of text blocks, and total mask area.
@@ -570,12 +612,17 @@ class InpaintingHandler:
         if mask is None or not np.any(mask):
             return image.copy()
 
-        working_image, working_mask, cleaned_blocks = self._apply_fast_bubble_cleanup(image, mask, blk_list)
+        working_image, working_mask, cleaned_blocks = self._apply_fast_bubble_cleanup(
+            image, mask, blk_list
+        )
         if cleaned_blocks:
             logger.info("Inpaint hybrid: fast-cleaned %d bubble blocks", cleaned_blocks)
             working_mask, dropped_pixels = self._drop_tiny_residual_components(working_mask)
             if dropped_pixels:
-                logger.info("Inpaint hybrid: discarded %d tiny residual mask pixels after fast cleanup", dropped_pixels)
+                logger.info(
+                    "Inpaint hybrid: discarded %d tiny residual mask pixels after fast cleanup",
+                    dropped_pixels,
+                )
         if working_mask is None or not np.any(working_mask):
             return working_image
 
@@ -584,8 +631,12 @@ class InpaintingHandler:
             return working_image
 
         if cleaned_blocks:
-            component_count, largest_area, largest_bbox = self._residual_component_summary(working_mask)
-            overlap_summary = self._summarize_mask_overlap_with_blocks(working_mask, blk_list, image)
+            component_count, largest_area, largest_bbox = self._residual_component_summary(
+                working_mask
+            )
+            overlap_summary = self._summarize_mask_overlap_with_blocks(
+                working_mask, blk_list, image
+            )
             logger.info(
                 "Inpaint hybrid: residual mask remains after fast cleanup; running NN inpainting "
                 "(components=%d, largest_area=%d, largest_bbox=%s, overlaps=%s)",
@@ -618,7 +669,7 @@ class InpaintingHandler:
         elif hd_strategy == "Original":
             max_size = max(h_img, w_img)
         else:
-            max_size = 1024  # Fallback 
+            max_size = 1024  # Fallback
 
         scale = min(1.0, max_size / max(h_img, w_img))
         full_w = max(1, int(round(w_img * scale)))
@@ -641,21 +692,28 @@ class InpaintingHandler:
 
         # Choose full-image if the estimated patch cost exceeds the full-image cost
         use_patches = estimated_patch_cost < full_pixels
-        area_ratio = (sum((x2 - x1) * (y2 - y1) for x1, y1, x2, y2 in merged_boxes)) / (w_img * h_img)
+        area_ratio = (sum((x2 - x1) * (y2 - y1) for x1, y1, x2, y2 in merged_boxes)) / (
+            w_img * h_img
+        )
 
         if use_patches:
             logger.info(
                 "Inpaint hybrid: PATCH-BASED (patches=%d, ratio=%.2f%%, size=%dx%d)",
-                num_patches, area_ratio * 100, w_img, h_img
+                num_patches,
+                area_ratio * 100,
+                w_img,
+                h_img,
             )
             return self._inpaint_by_patches(working_image, working_mask, config)
         else:
             logger.info(
                 "Inpaint hybrid: FULL-IMAGE (patches=%d, ratio=%.2f%%, size=%dx%d)",
-                num_patches, area_ratio * 100, w_img, h_img
+                num_patches,
+                area_ratio * 100,
+                w_img,
+                h_img,
             )
             return self._inpaint_full_image(working_image, working_mask, config)
-
 
     def get_inpainted_patches(self, mask: np.ndarray, inpainted_image: np.ndarray):
         """Return inpainted regions as {'bbox': [x, y, w, h], 'image': ndarray} dicts."""
@@ -664,15 +722,21 @@ class InpaintingHandler:
         boxes = [imk.bounding_rect(c) for c in contours]
         merged_boxes = merge_overlapping_padded_boxes(boxes, inpainted_image.shape, pad=8)
         if len(merged_boxes) < len(boxes):
-            logger.info("Inpaint hybrid: merged %d mask contours into %d output patches", len(boxes), len(merged_boxes))
+            logger.info(
+                "Inpaint hybrid: merged %d mask contours into %d output patches",
+                len(boxes),
+                len(merged_boxes),
+            )
         for x1, y1, x2, y2 in merged_boxes:
             w = x2 - x1
             h = y2 - y1
             patch = inpainted_image[y1:y2, x1:x2]
-            patches.append({
-                'bbox': [x1, y1, w, h],
-                'image': patch.copy(),
-            })
+            patches.append(
+                {
+                    "bbox": [x1, y1, w, h],
+                    "image": patch.copy(),
+                }
+            )
 
         return patches
 

@@ -1,11 +1,11 @@
-import os
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
 from scanflow.utils.device import get_providers
-from scanflow.utils.download import ModelDownloader, ModelID, models_base_dir
+from scanflow.utils.download import ModelDownloader, ModelID
 from scanflow.utils.onnx import make_session
+from scanflow.utils.paths import get_model_path
 from scanflow.utils.textblock import TextBlock
 from scanflow.detection.utils.slicer import ImageSlicer
 from .base import DetectionEngine
@@ -26,27 +26,26 @@ def _make_rtdetr_session_options():
 
 
 class RTDetrV2ONNXDetection(DetectionEngine):
-    """RT-DETR-v2 ONNX backend detection engine.
-    """
+    """RT-DETR-v2 ONNX backend detection engine."""
 
     def __init__(self, settings=None, session=None):
         super().__init__(settings)
         self.session = session
-        self.device = 'cpu'
+        self.device = "cpu"
         self.confidence_threshold = 0.3
-        self.model_dir = os.path.join(models_base_dir, 'detection')
+        self.model_dir = str(get_model_path("detection"))
 
         self.image_slicer = ImageSlicer(
             height_to_width_ratio_threshold=3.5,
             target_slice_ratio=3.0,
             overlap_height_ratio=0.2,
-            min_slice_height_ratio=0.7
+            min_slice_height_ratio=0.7,
         )
 
     def initialize(
-        self, 
-        device: str = 'cpu', 
-        confidence_threshold: float = 0.3, 
+        self,
+        device: str = "cpu",
+        confidence_threshold: float = 0.3,
     ) -> None:
         self.device = device
         self.confidence_threshold = confidence_threshold
@@ -54,9 +53,13 @@ class RTDetrV2ONNXDetection(DetectionEngine):
         if self.session is not None:
             return
 
-        file_path = ModelDownloader.get_file_path(ModelID.RTDETR_INT8_ONNX, 'detector-v4-s_int8.onnx')
+        file_path = ModelDownloader.get_file_path(
+            ModelID.RTDETR_INT8_ONNX, "detector-v4-s_int8.onnx"
+        )
         providers = get_providers(self.device)
-        self.session = make_session(file_path, sess_options=_make_rtdetr_session_options(), providers=providers)
+        self.session = make_session(
+            file_path, sess_options=_make_rtdetr_session_options(), providers=providers
+        )
 
     def close(self) -> None:
         """Release the ONNX session once the Page request has finished."""
@@ -86,10 +89,7 @@ class RTDetrV2ONNXDetection(DetectionEngine):
         w, h = pil_image.size
         orig_size = np.array([[w, h]], dtype=np.int64)
 
-        outputs = self.session.run(None, {
-            "images": im_data,
-            "orig_target_sizes": orig_size
-        })
+        outputs = self.session.run(None, {"images": im_data, "orig_target_sizes": orig_size})
 
         # expected outputs: labels, boxes, scores
         labels, boxes, scores = outputs[:3]

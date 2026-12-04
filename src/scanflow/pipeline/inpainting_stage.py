@@ -7,11 +7,11 @@ from typing import Any
 
 import numpy as np
 
+from ..inpainting.handler import InpaintingHandler
 from ..inpainting.schema import Config as InpaintingConfig
 from ..inpainting.schema import HDStrategy
 from ..utils.image_utils import generate_mask
 from ..utils.textblock import TextBlock
-from .inpainting import InpaintingHandler
 
 # Padding and bubble inset behavior come from the reference generate_mask path.
 TEXT_MASK_PADDING = 5

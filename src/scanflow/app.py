@@ -6,6 +6,7 @@ from io import BytesIO
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, Response
 from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel
 
 from .config import Config
 from .detection.page_detection import (
@@ -19,6 +20,14 @@ from .pipeline.translation_pipeline import (
     TranslationRequest,
 )
 from .translation import load_translator
+
+
+class HealthResponse(BaseModel):
+    """Readiness details returned by ``GET /health``."""
+
+    status: str
+    models: str
+    provider: str
 
 
 def _provider_is_configured(config: Config) -> bool:
@@ -61,11 +70,30 @@ def create_app(
     """Build the FastAPI application and its Page translation endpoint."""
     settings = config or Config.from_env()
     active_pipeline = pipeline or TranslationPipeline(settings)
-    app = FastAPI(title="scanflow-server", version="0.1.0")
+    app = FastAPI(
+        title="scanflow-server",
+        version="0.1.0",
+        description=(
+            "Translate the Text blocks on a comic Page and render the result as "
+            "a PNG. The API is synchronous: upload one Page, receive the "
+            "translated Page, and read the detected Source language and Text "
+            "block count from the response headers."
+        ),
+    )
     app.state.config = settings
     app.state.pipeline = active_pipeline
 
-    @app.get("/health")
+    @app.get(
+        "/health",
+        response_model=HealthResponse,
+        summary="Report service readiness",
+        responses={
+            503: {
+                "model": HealthResponse,
+                "description": "The configured translator provider is not ready.",
+            }
+        },
+    )
     def health() -> JSONResponse:
         configured = _provider_is_configured(settings)
         body = {
@@ -75,19 +103,53 @@ def create_app(
         }
         return JSONResponse(body, status_code=200 if configured else 503)
 
-    @app.post("/translate-image")
+    @app.post(
+        "/translate-image",
+        response_class=Response,
+        summary="Translate a Page image",
+        responses={
+            200: {
+                "description": "The translated Page rendered as a PNG.",
+                "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}},
+                "headers": {
+                    "X-Detected-Source-Lang": {
+                        "description": "Source language detected for the Page.",
+                        "schema": {"type": "string"},
+                    },
+                    "X-Text-Block-Count": {
+                        "description": "Number of Text blocks translated on the Page.",
+                        "schema": {"type": "integer"},
+                    },
+                },
+            },
+            400: {"description": "The Page translation request or upload is invalid."},
+            422: {
+                "description": (
+                    "No Text blocks or source text were detected on the Page, "
+                    "or the multipart request failed validation."
+                )
+            },
+            504: {"description": "The request timed out or the translation provider failed."},
+        },
+    )
     async def translate_image(
-        file: UploadFile | None = File(default=None),
-        target_lang: str | None = Form(default=None),
-        source_lang: str | None = Form(default=None),
-        extra_context: str | None = Form(default=None),
+        file: UploadFile | None = File(default=None, description="The Page image to translate."),
+        target_lang: str | None = Form(
+            default=None, description="Target language code for the translation."
+        ),
+        source_lang: str | None = Form(
+            default=None,
+            description=("Optional Source language code; detected automatically when omitted."),
+        ),
+        extra_context: str | None = Form(
+            default=None,
+            description="Optional Script or context hint for the translator.",
+        ),
     ) -> Response:
         if (
             file is None
             or target_lang not in SUPPORTED_TARGET_LANGS
-            or (
-                source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS
-            )
+            or (source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS)
         ):
             raise HTTPException(status_code=400, detail="invalid Page translation request")
 

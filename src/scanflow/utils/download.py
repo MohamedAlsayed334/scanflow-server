@@ -6,7 +6,7 @@ from enum import Enum
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional, Dict, List, Union
 from .download_file import download_url_to_file
-from .paths import models_base_dir
+from .paths import get_models_dir
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +100,20 @@ class ModelSpec:
             "url": self.url,
             "files": list(self.files),
             "sha256_pre_calculated": list(self.sha256),
-            "save_dir": self.save_dir,
+            "save_dir": _resolve_save_dir(self),
         }
+
+
+def _resolve_save_dir(spec: ModelSpec) -> str:
+    """Resolve a spec's save directory against the current ``MODEL_DIR``.
+
+    Default specs store relative subpaths so changing ``MODEL_DIR`` after this
+    module is imported still takes effect. Custom specs with absolute paths are
+    used verbatim.
+    """
+    if os.path.isabs(spec.save_dir):
+        return spec.save_dir
+    return os.path.join(str(get_models_dir()), spec.save_dir)
 
 
 class ModelDownloader:
@@ -129,10 +141,11 @@ class ModelDownloader:
         """Ensure model is present then return absolute paths to all its files."""
         spec = cls.registry[model] if isinstance(model, ModelID) else model
         cls.get(spec.id)  # ensure downloaded
+        save_dir = _resolve_save_dir(spec)
         paths: List[str] = []
         for remote_name in spec.files:
             local_name = spec.save_as.get(remote_name, remote_name) if spec.save_as else remote_name
-            paths.append(os.path.join(spec.save_dir, local_name))
+            paths.append(os.path.join(save_dir, local_name))
         return paths
 
     @classmethod
@@ -171,26 +184,28 @@ class ModelDownloader:
             else:
                 raise ValueError(f"File '{file_name}' is not declared for model {spec.id}")
 
-        return os.path.join(spec.save_dir, local_name)
+        return os.path.join(_resolve_save_dir(spec), local_name)
 
     @classmethod
     def file_path_map(cls, model: Union[ModelID, ModelSpec]) -> Dict[str, str]:
         """Return a dict mapping each declared filename to its absolute path (ensures download)."""
         spec = cls.registry[model] if isinstance(model, ModelID) else model
         cls.get(spec.id)
+        save_dir = _resolve_save_dir(spec)
         result: Dict[str, str] = {}
         for remote_name in spec.files:
             local_name = spec.save_as.get(remote_name, remote_name) if spec.save_as else remote_name
-            result[local_name] = os.path.join(spec.save_dir, local_name)
+            result[local_name] = os.path.join(save_dir, local_name)
         return result
 
     @classmethod
     def is_downloaded(cls, model: Union[ModelID, ModelSpec]) -> bool:
         """Return True if all files for the model exist and match provided checksums (when present)."""
         spec = cls.registry[model] if isinstance(model, ModelID) else model
+        save_dir = _resolve_save_dir(spec)
         for remote_name, expected_checksum in zip(spec.files, spec.sha256):
             local_name = spec.save_as.get(remote_name, remote_name) if spec.save_as else remote_name
-            file_path = os.path.join(spec.save_dir, local_name)
+            file_path = os.path.join(save_dir, local_name)
             if not os.path.exists(file_path):
                 return False
             if expected_checksum:
@@ -278,9 +293,10 @@ def _download_single_file(
 
 
 def _download_spec(spec: ModelSpec):
-    if not os.path.exists(spec.save_dir):
-        os.makedirs(spec.save_dir, exist_ok=True)
-        logger.info(f"Created directory: {spec.save_dir}")
+    save_dir = _resolve_save_dir(spec)
+    if not os.path.exists(save_dir):
+        os.makedirs(save_dir, exist_ok=True)
+        logger.info(f"Created directory: {save_dir}")
 
     for remote_name, expected_checksum in zip(spec.files, spec.sha256):
         # Determine URL for remote filename
@@ -291,7 +307,7 @@ def _download_spec(spec: ModelSpec):
 
         # Determine local save name
         local_name = spec.save_as.get(remote_name, remote_name) if spec.save_as else remote_name
-        file_path = os.path.join(spec.save_dir, local_name)
+        file_path = os.path.join(save_dir, local_name)
 
         if os.path.exists(file_path):
             # Skip checksum verification if no expected checksum is provided
@@ -341,7 +357,7 @@ def _register_defaults():
                 "a244b814a3a669190f9eae737960997633597cfa055fa186347e872bee834bc9",
                 "879d9a69df070dbdf143f64bb3daf73d367741980f18a2f6d08a12e68a598a11",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "manga-ocr-mobile-onnx"),
+            save_dir=os.path.join("ocr", "manga-ocr-mobile-onnx"),
         )
     )
 
@@ -355,7 +371,7 @@ def _register_defaults():
                 "3ff0d4c34c4a66613d98ff93e0b17f22a7b09dfbeec195c3e4d6f595af3a6b6c",
                 "5cb5c5586d98a2f331d9f8828e4586479b0611bfba5d8c3b6dadffc84d6a36a3",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "manga-ocr-base-onnx"),
+            save_dir=os.path.join("ocr", "manga-ocr-base-onnx"),
         )
     )
 
@@ -366,7 +382,7 @@ def _register_defaults():
             url="https://huggingface.co/ogkalu/lama-manga-onnx-dynamic/resolve/main/",
             files=["lama-manga-dynamic.onnx"],
             sha256=["de31ffa5ba26916b8ea35319f6c12151ff9654d4261bccf0583a69bb095315f9"],
-            save_dir=os.path.join(models_base_dir, "inpainting"),
+            save_dir="inpainting",
         )
     )
 
@@ -376,7 +392,7 @@ def _register_defaults():
             url="https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/",
             files=["detector-v4-s_int8.onnx"],
             sha256=["5fe9e4f576e49d4e7e8b0e029d6d3cdc252abd4694113e1cae120e62c931ea79"],
-            save_dir=os.path.join(models_base_dir, "detection"),
+            save_dir="detection",
         )
     )
 
@@ -387,7 +403,7 @@ def _register_defaults():
             url="https://huggingface.co/ogkalu/ppocr-v5-onnx/resolve/main/",
             files=["ch_PP-OCRv5_mobile_det.onnx"],
             sha256=["4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -399,7 +415,7 @@ def _register_defaults():
             url="https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.4.0/onnx/PP-OCRv5/det/",
             files=["ch_PP-OCRv5_server_det.onnx"],
             sha256=["0f8846b1d4bba223a2a2f9d9b44022fbc22cc019051a602b41a7fda9667e4cad"],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -413,7 +429,7 @@ def _register_defaults():
                 "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5",
                 "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -426,7 +442,7 @@ def _register_defaults():
                 "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
                 "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v6-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v6-onnx"),
         )
     )
 
@@ -436,7 +452,7 @@ def _register_defaults():
             url="https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.4.0/onnx/PP-OCRv5/rec/",
             files=["ch_PP-OCRv5_rec_server_infer.onnx", "ppocrv5_dict.txt"],
             sha256=["e09385400eaaaef34ceff54aeb7c4f0f1fe014c27fa8b9905d4709b65746562a", None],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
             additional_urls={
                 "ppocrv5_dict.txt": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.4.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer/ppocrv5_dict.txt"
             },
@@ -453,7 +469,7 @@ def _register_defaults():
                 "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
                 "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -467,7 +483,7 @@ def _register_defaults():
                 "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
                 "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -481,7 +497,7 @@ def _register_defaults():
                 "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
                 "3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -495,7 +511,7 @@ def _register_defaults():
                 "08705d6721849b1347d26187f15a5e362c431963a2a62bfff4feac578c489aab",
                 "3e95f1581557162870cacdba5af91a4c6be2890710d395b0c3c7578e7ee5e6eb",
             ],
-            save_dir=os.path.join(models_base_dir, "ocr", "ppocr-v5-onnx"),
+            save_dir=os.path.join("ocr", "ppocr-v5-onnx"),
         )
     )
 
@@ -511,7 +527,7 @@ def _register_defaults():
                 "b18e0c1479d9eb67394993098f7e1079c9a93ef6f7b0416ee333fccb865c6e72",
                 "a1888156b005065039c356e13a7bbef1ec454b45bf6aaf18c11f4a59b1ee35c5",
             ],
-            save_dir=os.path.join(models_base_dir, "detection", "script_id"),
+            save_dir=os.path.join("detection", "script_id"),
         )
     )
 

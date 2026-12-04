@@ -1,19 +1,67 @@
 from __future__ import annotations
 
+import argparse
 import os
+from collections.abc import Sequence
+from pathlib import Path
 
 import uvicorn
 
 from .app import create_app
-from .config import Config
+from .config import Config, load_env_file
+
+STUB_TRANSLATOR = "scanflow.translation.stub.StubTranslator"
 
 
-def main() -> None:
-    uvicorn.run(
-        create_app(Config.from_env()),
-        host=os.environ.get("HOST", "127.0.0.1"),
-        port=int(os.environ.get("PORT", "8000")),
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="scanflow-server",
+        description="Run the scanflow-server HTTP API for Page translation.",
     )
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="Bind host (default: HOST environment variable or 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Bind port (default: PORT environment variable or 8000).",
+    )
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="Optional .env file to load before building the app configuration.",
+    )
+    parser.add_argument(
+        "--stub",
+        action="store_true",
+        help="Use the offline StubTranslator instead of an OpenAI-compatible provider.",
+    )
+    parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Run with uvicorn's auto-reloader (scanflow.app:app import string).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = _build_parser().parse_args(argv)
+    load_env_file(args.env_file)
+
+    host = args.host or os.environ.get("HOST") or "127.0.0.1"
+    port = args.port if args.port is not None else int(os.environ.get("PORT") or "8000")
+
+    if args.stub:
+        os.environ["TRANSLATOR_PROVIDER"] = STUB_TRANSLATOR
+
+    if args.reload:
+        uvicorn.run("scanflow.app:app", host=host, port=port, reload=True)
+    else:
+        uvicorn.run(create_app(Config.from_env()), host=host, port=port)
 
 
 if __name__ == "__main__":

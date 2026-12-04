@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from scanflow.pipeline.inpainting_boxes import merge_overlapping_padded_boxes
+from scanflow.inpainting.boxes import merge_overlapping_padded_boxes
 from scanflow.utils.image_utils import (
     build_block_mask_data,
     clip_mask_components_to_bubble,
@@ -14,9 +14,7 @@ from scanflow.utils.image_utils import (
 from scanflow.utils.textblock import TextBlock
 
 
-def make_block(
-    xyxy: tuple[int, int, int, int] = (10, 10, 40, 30), **kwargs: object
-) -> TextBlock:
+def make_block(xyxy: tuple[int, int, int, int] = (10, 10, 40, 30), **kwargs: object) -> TextBlock:
     values: dict[str, object] = dict(
         text_bbox=np.array(xyxy, dtype=np.int32),
         text="original",
@@ -58,9 +56,7 @@ def test_generate_mask_ignores_blocks_without_source_or_translated_text() -> Non
 
 
 def test_build_block_mask_data_returns_crop_mask_and_page_bounds() -> None:
-    crop_mask, bounds = build_block_mask_data(
-        make_page(), make_block(), default_padding=3
-    )
+    crop_mask, bounds = build_block_mask_data(make_page(), make_block(), default_padding=3)
 
     assert crop_mask is not None
     assert bounds == (9, 9, 41, 31)
@@ -73,9 +69,7 @@ def test_bubble_clipping_drops_mask_pixels_outside_the_bubble() -> None:
     mask[40, 40] = 255
     mask[2, 2] = 255
 
-    clipped = clip_mask_to_bubble(
-        mask, (0, 0, 80, 80), (10, 10, 70, 70), inset=2
-    )
+    clipped = clip_mask_to_bubble(mask, (0, 0, 80, 80), (10, 10, 70, 70), inset=2)
 
     assert clipped[40, 40] == 255
     assert clipped[2, 2] == 0
@@ -86,9 +80,7 @@ def test_component_clipping_keeps_whole_components_inside_the_bubble() -> None:
     mask[38:44, 38:44] = 255  # connected component inside the Bubble
     mask[2:6, 2:6] = 255  # connected component outside the Bubble
 
-    clipped = clip_mask_components_to_bubble(
-        mask, (0, 0, 80, 80), (10, 10, 70, 70), inset=2
-    )
+    clipped = clip_mask_components_to_bubble(mask, (0, 0, 80, 80), (10, 10, 70, 70), inset=2)
 
     assert clipped[40, 40] > 0
     assert not np.any(clipped[2:6, 2:6])
