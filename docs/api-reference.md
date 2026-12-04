@@ -115,6 +115,21 @@ Unexpected unhandled failures return `500`; treat those as bugs rather than part
 A request that returns an error never returns a partial PNG. The pipeline holds the response until
 the complete rendered Page exists, and a timed-out worker's result is discarded.
 
+
+## Client CLI
+
+The `scanflow-translate` console command wraps `POST /translate-image` for local/scripted use.
+It loads `--env-file` (optional) before resolving defaults, reads `SCANFLOW_URL` and `API_TOKEN`
+from the environment, and writes the output PNG only after a successful response.
+
+```bash
+uv run scanflow-translate page.png -t ar
+uv run scanflow-translate page.png -t en -s ja --url http://127.0.0.1:8000 --token "$API_TOKEN" -o out.png
+```
+
+On errors it prints the server `detail` (when available) to stderr and exits non-zero without
+creating a partial output file.
+
 ## Client examples
 
 ### `curl`

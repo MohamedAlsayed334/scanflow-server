@@ -45,6 +45,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run with uvicorn's auto-reloader (scanflow.app:app import string).",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help=(
+            "Run pre-flight diagnostics (Python, QT_QPA_PLATFORM, MODEL_DIR, fonts, "
+            "translator readiness) and exit 0 if ready or 1 if not ready."
+        ),
+    )
     return parser
 
 
@@ -52,11 +60,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _build_parser().parse_args(argv)
     load_env_file(args.env_file)
 
-    host = args.host or os.environ.get("HOST") or "127.0.0.1"
-    port = args.port if args.port is not None else int(os.environ.get("PORT") or "8000")
-
     if args.stub:
         os.environ["TRANSLATOR_PROVIDER"] = STUB_TRANSLATOR
+
+    if args.check:
+        from .preflight import format_report, is_ready, run_preflight
+
+        config = Config.from_env()
+        results = run_preflight(config)
+        print(format_report(results))
+        raise SystemExit(0 if is_ready(results) else 1)
+
+    host = args.host or os.environ.get("HOST") or "127.0.0.1"
+    port = args.port if args.port is not None else int(os.environ.get("PORT") or "8000")
 
     if args.reload:
         uvicorn.run("scanflow.app:app", host=host, port=port, reload=True)

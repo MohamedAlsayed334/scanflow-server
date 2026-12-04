@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 scanflow-server = "scanflow.main:main"
+scanflow-translate = "scanflow.client_cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

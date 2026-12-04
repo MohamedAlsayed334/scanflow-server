@@ -55,6 +55,47 @@ docker build -t scanflow-server .
 docker run --rm -p 8000:8000 -e OPENAI_API_KEY -v "$PWD/models:/models" scanflow-server
 ```
 
+## Pre-flight check
+
+Before running real workloads, verify the local environment (Python, `QT_QPA_PLATFORM`, `MODEL_DIR`,
+system fonts, and translator readiness):
+
+```bash
+# Check the default provider configuration (reads .env if present)
+uv run scanflow-server --check
+
+# Check offline stub mode explicitly
+uv run scanflow-server --stub --check
+
+# Check using a specific env file
+uv run scanflow-server --env-file .env --check
+```
+
+`--check` prints an `[OK]`/`[WARN]`/`[FAIL]` report and exits `0` when ready or `1` when not ready.
+It never starts uvicorn or downloads models.
+
+## Client CLI (`scanflow-translate`)
+
+For scripted/local use without hand-crafting `curl`, use the bundled client:
+
+```bash
+# Uses SCANFLOW_URL / API_TOKEN from the environment or .env by default
+uv run scanflow-translate page.png -t ar
+
+# Explicit server, token, source language, and output path
+uv run scanflow-translate page.png \
+  --target-lang ar \
+  --source-lang en \
+  --url http://127.0.0.1:8000 \
+  --token "$API_TOKEN" \
+  --extra-context "Keep character names consistent" \
+  -o translated.png
+```
+
+The client reads `SCANFLOW_URL` (default `http://127.0.0.1:8000`) and `API_TOKEN` from the
+environment, or from `--env-file` if provided. It prints the detected Source language, rendered
+Text block count, and the saved PNG path.
+
 ## Send your first request
 
 These examples assume a server running at `http://127.0.0.1:8000` and a Page image named

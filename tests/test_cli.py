@@ -183,3 +183,66 @@ def test_main_reload_uses_the_app_import_string(
     assert kwargs["host"] == "127.0.0.2"
     assert kwargs["port"] == 9500
     assert kwargs["reload"] is True
+
+
+def test_main_check_exits_zero_when_stub_provider_is_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--stub", "--check"])
+
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "scanflow-server preflight check" in out
+    assert "[OK] Python" in out
+    assert "[OK] QT_QPA_PLATFORM" in out
+    assert "MODEL_DIR" in out
+    assert "[OK] Translator" in out
+    assert "Result: READY" in out
+
+
+def test_main_check_exits_one_when_provider_is_unconfigured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("TRANSLATOR_PROVIDER", raising=False)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--check"])
+
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] Translator" in out
+    assert "Result: NOT READY" in out
+
+
+def test_main_check_honors_env_file_and_stub_before_checking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("TRANSLATOR_PROVIDER", raising=False)
+    env_file = tmp_path / "check.env"
+    # env file points at default provider (unconfigured) but --stub should win
+    env_file.write_text(
+        "TRANSLATOR_PROVIDER=scanflow.translation.openai_adapter.OpenAICompatibleTranslator\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--env-file", str(env_file), "--stub", "--check"])
+
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "[OK] Translator" in out
+    assert "StubTranslator" in out

@@ -54,6 +54,7 @@ the OpenAPI document at `/openapi.json`.
 | `--env-file PATH` | `.env` in the working directory, if present | Load `KEY=VALUE` pairs before building the app configuration. A missing explicit path is an error. |
 | `--stub` | off | Force `TRANSLATOR_PROVIDER=scanflow.translation.stub.StubTranslator`, overriding the environment. No translation API key is needed. |
 | `--reload` | off | Run uvicorn's auto-reloader against the import string `scanflow.app:app`. Intended for development. |
+| `--check` | off | Run pre-flight diagnostics and exit `0` if ready or `1` if not ready. Does not start uvicorn. |
 
 Examples:
 
@@ -67,6 +68,42 @@ uv run scanflow-server --host 0.0.0.0 --port 8000
 # Development reload, with a non-default env file.
 uv run scanflow-server --reload --env-file config/dev.env
 ```
+
+
+### Pre-flight check (`--check`)
+
+`scanflow-server --check` validates the local setup without starting the HTTP server:
+
+- Python version (`>= 3.12`).
+- `QT_QPA_PLATFORM` (warns if not `offscreen`).
+- `MODEL_DIR` resolution (`get_models_dir()`): reports whether it exists and is writable, or whether its parent is writable for lazy downloads.
+- System fonts (`Noto Sans`, `Noto Naskh Arabic`) via `fc-list` when available, with a Qt font-database fallback; missing/unverifiable fonts are reported as `[WARN]` (not a hard failure).
+- Translator readiness via `load_translator(Config.from_env()).is_configured()`.
+
+`--check` honors `--env-file` and `--stub` before building the config, so these work as expected:
+
+```bash
+uv run scanflow-server --check
+uv run scanflow-server --stub --check
+uv run scanflow-server --env-file .env --check
+```
+
+Example output:
+
+```text
+scanflow-server preflight check
+
+[OK]   Python           3.12.3 (>= 3.12)
+[OK]   QT_QPA_PLATFORM  'offscreen'
+[OK]   MODEL_DIR        /.../models (missing; parent /... is writable, will be created on first download)
+[WARN] Font 'Noto Sans'        not found; install fonts-noto-core (rendering may use fallback glyphs)
+[WARN] Font 'Noto Naskh Arabic' not found; install fonts-noto-core (rendering may use fallback glyphs)
+[OK]   Translator       configured (scanflow.translation.stub.StubTranslator)
+
+Result: READY (with warnings)
+```
+
+Exit codes: `0` when ready (warnings allowed), `1` when any check fails (for example an unconfigured provider).
 
 ### `.env` loading and precedence
 
@@ -108,6 +145,46 @@ docker run --rm -p 8000:8000 \
   -v "$PWD/models:/models" \
   scanflow-server
 ```
+
+
+## Client CLI (`scanflow-translate`)
+
+`scanflow-translate` is a small client for `POST /translate-image`. It validates the input file
+locally, sends the request, and writes the translated PNG only after a successful response.
+
+```bash
+uv run scanflow-translate --help
+```
+
+Key options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `input_path` | (required) | Path to the Page image (PNG/JPEG/WebP). Must exist. |
+| `-t, --target-lang` | (required) | `en` or `ar`. |
+| `-s, --source-lang` | auto-detect | `en`, `zh`, or `ja`. |
+| `-c, --extra-context` | unset | Context hint passed to the translator. |
+| `-o, --output` | `<input_stem>_<target_lang>.png` | Output PNG path. |
+| `--url` | `SCANFLOW_URL` env or `http://127.0.0.1:8000` | Server base URL. |
+| `--token` | `API_TOKEN` env | Bearer token sent as `Authorization: Bearer <token>`. |
+| `--env-file` | none | Load env vars before resolving `--url`/`--token`. |
+| `--timeout` | `180.0` | HTTP timeout (seconds). |
+
+Examples:
+
+```bash
+# Minimal (uses SCANFLOW_URL/API_TOKEN from env or .env)
+uv run scanflow-translate page.png -t ar
+
+# Explicit auth and output
+uv run scanflow-translate page.png -t en --token "$API_TOKEN" -o out.png
+
+# Load credentials from a specific env file
+uv run scanflow-translate page.png -t ar --env-file .env --url http://127.0.0.1:8000
+```
+
+On HTTP or transport errors the CLI prints a clear message to stderr (including the server `detail`
+when present), does not write a partial output file, and exits non-zero.
 
 ## Environment variables
 
