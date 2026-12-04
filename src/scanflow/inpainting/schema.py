@@ -1,10 +1,9 @@
 # https://github.com/Sanster/lama-cleaner/blob/main/lama_cleaner/schema.py
 
-from typing import Optional
 from enum import Enum
 from dataclasses import dataclass
 
-#from PIL.Image import Image
+# from PIL.Image import Image
 
 
 class HDStrategy(str, Enum):

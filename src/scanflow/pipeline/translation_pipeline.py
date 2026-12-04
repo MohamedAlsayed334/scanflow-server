@@ -16,7 +16,6 @@ from ..config import Config
 from ..detection.factory import DetectionEngineFactory
 from ..detection.page_detection import PreparedPage, prepare_page
 from ..detection.script_detection import ScriptDetector
-from ..languages import SUPPORTED_SOURCE_LANGS, SUPPORTED_TARGET_LANGS
 from ..ocr.factory import OCRFactory
 from ..ocr.processor import OCRProcessor
 from ..rendering.compositor import RenderedPage, render_translation
@@ -98,9 +97,7 @@ class TranslateStage(Protocol):
 
 
 class EraseStage(Protocol):
-    def __call__(
-        self, page: np.ndarray, text_blocks: Sequence[TextBlock]
-    ) -> np.ndarray: ...
+    def __call__(self, page: np.ndarray, text_blocks: Sequence[TextBlock]) -> np.ndarray: ...
 
 
 class RenderStage(Protocol):
@@ -132,9 +129,7 @@ def _default_prepare_page(
 def _default_recognize(
     page: np.ndarray, text_blocks: list[TextBlock], *, source_lang: str | None
 ) -> Sequence[TextBlock]:
-    return OCRProcessor(source_lang=source_lang or "Auto").process(
-        page, text_blocks
-    )
+    return OCRProcessor(source_lang=source_lang or "Auto").process(page, text_blocks)
 
 
 def _translate_with_provider(
@@ -270,9 +265,7 @@ class TranslationPipeline:
             source_lang=prepared.source_lang or None,
         )
         source_blocks = [
-            block
-            for block in prepared.text_blocks
-            if (getattr(block, "text", "") or "").strip()
+            block for block in prepared.text_blocks if (getattr(block, "text", "") or "").strip()
         ]
         if not source_blocks:
             raise NoTextDetectedError("no source text detected on the Page")
@@ -291,9 +284,7 @@ class TranslationPipeline:
             raise TranslationFailedError("translation failed") from exc
         self._check_cancelled(cancelled)
         if len(translations) != len(source_blocks):
-            raise TranslationFailedError(
-                "translation count does not match the source Text blocks"
-            )
+            raise TranslationFailedError("translation count does not match the source Text blocks")
 
         for block, translation in zip(source_blocks, translations):
             block.translation = (translation or "").strip()
@@ -342,9 +333,7 @@ class TranslationPipeline:
             finally:
                 _safe_release("Page translation", self.stages.cleanup)
 
-        worker = threading.Thread(
-            target=run, name="page-translation", daemon=True
-        )
+        worker = threading.Thread(target=run, name="page-translation", daemon=True)
         worker.start()
         worker.join(timeout=max(0.0, self.config.request_timeout_seconds))
         if worker.is_alive():

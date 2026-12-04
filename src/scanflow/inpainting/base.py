@@ -35,13 +35,11 @@ class InpaintModel:
         self.init_model(device, **kwargs)
 
     @abc.abstractmethod
-    def init_model(self, device, **kwargs):
-        ...
+    def init_model(self, device, **kwargs): ...
 
     @staticmethod
     @abc.abstractmethod
-    def is_downloaded() -> bool:
-        ...
+    def is_downloaded() -> bool: ...
 
     @abc.abstractmethod
     def forward(self, image, mask, config: Config):
@@ -87,7 +85,7 @@ class InpaintModel:
             logger.info(f"hd_strategy: {config.hd_strategy}")
             if config.hd_strategy == HDStrategy.CROP:
                 if max(image.shape) > config.hd_strategy_crop_trigger_size:
-                    logger.info(f"Run crop strategy")
+                    logger.info("Run crop strategy")
                     boxes = boxes_from_mask(mask)
                     crop_result = []
                     for box in boxes:
@@ -112,9 +110,7 @@ class InpaintModel:
                     logger.info(
                         f"Run resize strategy, origin size: {image.shape} forward size: {downsize_image.shape}"
                     )
-                    inpaint_result = self._pad_forward(
-                        downsize_image, downsize_mask, config
-                    )
+                    inpaint_result = self._pad_forward(downsize_image, downsize_mask, config)
 
                     # only paste masked area result
                     inpaint_result = imk.resize(
@@ -123,9 +119,7 @@ class InpaintModel:
                         mode=Image.Resampling.BICUBIC,
                     )
                     original_pixel_indices = mask < 127
-                    inpaint_result[original_pixel_indices] = image[
-                        original_pixel_indices
-                    ]
+                    inpaint_result[original_pixel_indices] = image[original_pixel_indices]
 
             if inpaint_result is None:
                 inpaint_result = self._pad_forward(image, mask, config)
@@ -193,7 +187,7 @@ class InpaintModel:
         # For each source CDF value, find the first reference CDF index >= it.
         # np.searchsorted is O(256 * log 256) and fully vectorized vs the
         # previous O(256²) pure-Python double loop.
-        indices = np.searchsorted(reference_cdf, source_cdf, side='left')
+        indices = np.searchsorted(reference_cdf, source_cdf, side="left")
         return np.clip(indices, 0, 255).astype(np.float64)
 
     def _match_histograms(self, source, reference, mask):
@@ -204,9 +198,7 @@ class InpaintModel:
 
             # only calculate histograms for non-masked parts
             source_histogram, _ = np.histogram(source_channel[mask == 0], 256, [0, 256])
-            reference_histogram, _ = np.histogram(
-                reference_channel[mask == 0], 256, [0, 256]
-            )
+            reference_histogram, _ = np.histogram(reference_channel[mask == 0], 256, [0, 256])
 
             source_cdf = self._calculate_cdf(source_histogram)
             reference_cdf = self._calculate_cdf(reference_histogram)
@@ -293,7 +285,5 @@ class DiffusionInpaintModel(InpaintModel):
             mode=Image.Resampling.BICUBIC,
         )
         original_pixel_indices = mask < 127
-        inpaint_result[original_pixel_indices] = image[
-            original_pixel_indices
-        ]
+        inpaint_result[original_pixel_indices] = image[original_pixel_indices]
         return inpaint_result

@@ -5,6 +5,7 @@ from scanflow import imkit as imk
 
 from .mask import _mask_bounds, _sum_box_pixels
 
+
 def _detect_lines_from_mask(text_mask: np.ndarray, direction: str) -> list[list[int]]:
     height, width = text_mask.shape[:2]
     x_sum = text_mask.sum(axis=0)
@@ -58,6 +59,7 @@ def _detect_lines_from_mask(text_mask: np.ndarray, direction: str) -> list[list[
     if not boxes:
         return [[0, 0, width, height]]
     return boxes
+
 
 def _find_horizontal_valley_splits(region: np.ndarray) -> list[int]:
     h, w = region.shape[:2]
@@ -115,6 +117,7 @@ def _find_horizontal_valley_splits(region: np.ndarray) -> list[int]:
 
     return splits
 
+
 def _find_compact_horizontal_valley_splits(region: np.ndarray) -> list[int]:
     h, w = region.shape[:2]
     if h < 10:
@@ -159,7 +162,10 @@ def _find_compact_horizontal_valley_splits(region: np.ndarray) -> list[int]:
 
     return splits
 
-def _is_soft_horizontal_valley(y_sum: np.ndarray, run: list[int], max_peak: int, width: int) -> bool:
+
+def _is_soft_horizontal_valley(
+    y_sum: np.ndarray, run: list[int], max_peak: int, width: int
+) -> bool:
     if len(run) < 3 or max_peak <= 0:
         return False
 
@@ -177,7 +183,10 @@ def _is_soft_horizontal_valley(y_sum: np.ndarray, run: list[int], max_peak: int,
 
     return min_val <= min(left_peak, right_peak) * 0.35
 
-def _split_horizontal_span(text_mask: np.ndarray, sx1: int, sy1: int, sx2: int, sy2: int) -> list[list[int]]:
+
+def _split_horizontal_span(
+    text_mask: np.ndarray, sx1: int, sy1: int, sx2: int, sy2: int
+) -> list[list[int]]:
     region = text_mask[sy1:sy2, sx1:sx2]
     bounds = _mask_bounds(region)
     if bounds is None:
@@ -188,7 +197,9 @@ def _split_horizontal_span(text_mask: np.ndarray, sx1: int, sy1: int, sx2: int, 
         sub_boxes = []
         last_y = 0
         for split_y in splits:
-            sub_boxes.extend(_split_horizontal_span(text_mask, sx1, sy1 + last_y, sx2, sy1 + split_y))
+            sub_boxes.extend(
+                _split_horizontal_span(text_mask, sx1, sy1 + last_y, sx2, sy1 + split_y)
+            )
             last_y = split_y + 1
         sub_boxes.extend(_split_horizontal_span(text_mask, sx1, sy1 + last_y, sx2, sy2))
         return sub_boxes
@@ -238,6 +249,7 @@ def _split_horizontal_span(text_mask: np.ndarray, sx1: int, sy1: int, sx2: int, 
 
     return boxes
 
+
 def _trim_marginal_vertical_noise_from_horizontal_lines(
     lines: list[list[int]],
     text_mask: np.ndarray,
@@ -275,7 +287,9 @@ def _trim_marginal_vertical_noise_from_horizontal_lines(
     main_height = max(1, main_box[3] - main_box[1] + 1)
 
     components = component_boxes if component_boxes is not None else _component_boxes(text_mask)
-    median_height = float(np.median([component["height"] for component in components])) if components else 12.0
+    median_height = (
+        float(np.median([component["height"] for component in components])) if components else 12.0
+    )
 
     marginal_columns: list[tuple[str, list[int]]] = []
     for index, box in enumerate(vertical_boxes):
@@ -324,16 +338,21 @@ def _trim_marginal_vertical_noise_from_horizontal_lines(
                 continue
 
             if side == "left" and refined[0] <= column[2] and refined[2] >= main_box[0]:
-                candidate = _refine_box_in_range(text_mask, main_box[0], refined[1], refined[2], refined[3])
+                candidate = _refine_box_in_range(
+                    text_mask, main_box[0], refined[1], refined[2], refined[3]
+                )
                 if candidate is not None:
                     refined = candidate
             elif side == "right" and refined[2] >= column[0] and refined[0] <= main_box[2]:
-                candidate = _refine_box_in_range(text_mask, refined[0], refined[1], main_box[2], refined[3])
+                candidate = _refine_box_in_range(
+                    text_mask, refined[0], refined[1], main_box[2], refined[3]
+                )
                 if candidate is not None:
                     refined = candidate
         trimmed_lines.append(refined)
 
     return trimmed_lines
+
 
 def _has_intervening_text_ink(
     text_mask: np.ndarray,
@@ -370,8 +389,9 @@ def _has_intervening_text_ink(
     ink_columns = int(bridge.any(axis=0).sum())
     return ink_columns >= max(3, min(12, int(round(bridge_width * 0.08))))
 
+
 def _merge_small_horizontal_fragments(lines: list[list[int]]) -> list[list[int]]:
-    from .geometry import _is_polygon_line, _line_axis_box
+    from .geometry import _line_axis_box
 
     if len(lines) <= 1:
         return lines
@@ -389,9 +409,8 @@ def _merge_small_horizontal_fragments(lines: list[list[int]]) -> list[list[int]]
 
         box_width = max(1, box[2] - box[0] + 1)
         box_height = max(1, box[3] - box[1] + 1)
-        is_small_fragment = (
-            box_height <= max(8.0, median_height * 0.45)
-            and box_width <= max(36.0, median_width * 0.35)
+        is_small_fragment = box_height <= max(8.0, median_height * 0.45) and box_width <= max(
+            36.0, median_width * 0.35
         )
         if not is_small_fragment:
             continue
@@ -453,6 +472,7 @@ def _merge_small_horizontal_fragments(lines: list[list[int]]) -> list[list[int]]
             res.append(line)
     return res
 
+
 def _filter_marginal_horizontal_artifacts(
     lines: list[list[int]],
     text_mask: np.ndarray,
@@ -509,7 +529,10 @@ def _filter_marginal_horizontal_artifacts(
 
     return kept or lines
 
-def _refine_box_in_range(text_mask: np.ndarray, x1: int, y1: int, x2: int, y2: int) -> list[int] | None:
+
+def _refine_box_in_range(
+    text_mask: np.ndarray, x1: int, y1: int, x2: int, y2: int
+) -> list[int] | None:
     h, w = text_mask.shape[:2]
     x1 = max(0, min(w - 1, int(x1)))
     x2 = max(0, min(w - 1, int(x2)))
@@ -525,7 +548,10 @@ def _refine_box_in_range(text_mask: np.ndarray, x1: int, y1: int, x2: int, y2: i
     bx1, by1, bx2, by2 = bounds
     return [x1 + bx1, y1 + by1, x1 + bx2, y1 + by2]
 
-def _split_tall_horizontal_span(region: np.ndarray, offset_x: int, offset_y: int) -> list[list[int]] | None:
+
+def _split_tall_horizontal_span(
+    region: np.ndarray, offset_x: int, offset_y: int
+) -> list[list[int]] | None:
     components = _component_boxes(region)
     if len(components) < 4:
         return None
@@ -562,9 +588,15 @@ def _split_tall_horizontal_span(region: np.ndarray, offset_x: int, offset_y: int
     if len(local_boxes) <= 1:
         return None
 
-    return [[box[0] + offset_x, box[1] + offset_y, box[2] + offset_x, box[3] + offset_y] for box in local_boxes]
+    return [
+        [box[0] + offset_x, box[1] + offset_y, box[2] + offset_x, box[3] + offset_y]
+        for box in local_boxes
+    ]
 
-def _component_row_bands(rows: list[list[dict[str, float]]], region_height: int) -> list[tuple[int, int]]:
+
+def _component_row_bands(
+    rows: list[list[dict[str, float]]], region_height: int
+) -> list[tuple[int, int]]:
     if not rows:
         return []
     if len(rows) == 1:
@@ -579,6 +611,7 @@ def _component_row_bands(rows: list[list[dict[str, float]]], region_height: int)
     boundaries.append(region_height)
     return [(boundaries[index], boundaries[index + 1]) for index in range(len(boundaries) - 1)]
 
+
 def _component_boxes(region: np.ndarray) -> list[dict[str, float]]:
     num_labels, _, stats, centroids = imk.connected_components_with_stats(
         region.astype(np.uint8),
@@ -589,20 +622,25 @@ def _component_boxes(region: np.ndarray) -> list[dict[str, float]]:
         x1, y1, comp_width, comp_height, area = [int(v) for v in stats[label]]
         if area < 20:
             continue
-        components.append({
-            "x1": float(x1),
-            "y1": float(y1),
-            "x2": float(x1 + comp_width - 1),
-            "y2": float(y1 + comp_height - 1),
-            "width": float(comp_width),
-            "height": float(comp_height),
-            "area": float(area),
-            "cx": float(centroids[label][0]),
-            "cy": float(centroids[label][1]),
-        })
+        components.append(
+            {
+                "x1": float(x1),
+                "y1": float(y1),
+                "x2": float(x1 + comp_width - 1),
+                "y2": float(y1 + comp_height - 1),
+                "width": float(comp_width),
+                "height": float(comp_height),
+                "area": float(area),
+                "cx": float(centroids[label][0]),
+                "cy": float(centroids[label][1]),
+            }
+        )
     return components
 
-def _cluster_components_by_y(components: list[dict[str, float]], median_height: float) -> list[list[dict[str, float]]]:
+
+def _cluster_components_by_y(
+    components: list[dict[str, float]], median_height: float
+) -> list[list[dict[str, float]]]:
     rows: list[list[dict[str, float]]] = []
     row_gap = max(8.0, median_height * 0.75)
     row_center_sums: list[float] = []
@@ -624,6 +662,7 @@ def _cluster_components_by_y(components: list[dict[str, float]], median_height: 
             row_center_sums[-1] += component["cy"]
             row_counts[-1] += 1
     return rows
+
 
 def _split_component_row_by_x(
     row: list[dict[str, float]],
@@ -650,7 +689,9 @@ def _split_component_row_by_x(
     for component in row[1:]:
         gap = component["x1"] - current_max_x - 1
         previous_box = group_boxes[-1]
-        if gap > gap_limit and not _is_trailing_punctuation_component_box(previous_box, component, gap, median_height):
+        if gap > gap_limit and not _is_trailing_punctuation_component_box(
+            previous_box, component, gap, median_height
+        ):
             groups.append([component])
             group_boxes.append([component["x1"], component["y1"], component["x2"], component["y2"]])
         else:
@@ -661,6 +702,7 @@ def _split_component_row_by_x(
             previous_box[3] = max(previous_box[3], component["y2"])
         current_max_x = max(current_max_x, component["x2"])
     return groups
+
 
 def _is_trailing_punctuation_component_box(
     previous_box: list[float],
@@ -683,6 +725,7 @@ def _is_trailing_punctuation_component_box(
     if previous_width < max(36.0, median_height * 3.0):
         return False
     return abs(previous_center_y - component_center_y) <= max(10.0, median_height * 0.90)
+
 
 def _is_trailing_punctuation_component(
     previous_group: list[dict[str, float]],
@@ -710,6 +753,7 @@ def _is_trailing_punctuation_component(
         return False
     return abs(previous_center_y - component_center_y) <= max(10.0, median_height * 0.90)
 
+
 def _is_marginal_component_split(
     left: list[dict[str, float]],
     right: list[dict[str, float]],
@@ -733,8 +777,12 @@ def _is_marginal_component_split(
 
     near_left_edge = left_box[0] <= span_width * 0.28 and left_box[2] <= span_width * 0.42
     right_is_main_text = right_width >= max(left_width * 1.35, median_height * 4.0)
-    left_is_side_note = left_height >= median_height * 1.25 or abs(left_center_y - right_center_y) >= median_height * 0.35
+    left_is_side_note = (
+        left_height >= median_height * 1.25
+        or abs(left_center_y - right_center_y) >= median_height * 0.35
+    )
     return near_left_edge and right_is_main_text and left_is_side_note
+
 
 def _components_to_box(components: list[dict[str, float]]) -> list[int] | None:
     if not components:
@@ -745,6 +793,7 @@ def _components_to_box(components: list[dict[str, float]]) -> list[int] | None:
         int(math.ceil(max(component["x2"] for component in components))),
         int(math.ceil(max(component["y2"] for component in components))),
     ]
+
 
 def _components_to_band_box(
     components: list[dict[str, float]],
@@ -770,13 +819,19 @@ def _components_to_band_box(
     bx1, by1, bx2, by2 = bounds
     return [x1 + bx1, y1 + by1, x1 + bx2, y1 + by2]
 
-def _merge_left_marginal_boxes(boxes: list[list[int]], span_width: int, median_height: float) -> list[list[int]]:
+
+def _merge_left_marginal_boxes(
+    boxes: list[list[int]], span_width: int, median_height: float
+) -> list[list[int]]:
     if len(boxes) <= 2:
         return boxes
 
     left_boxes = [
-        box for box in boxes
-        if box[0] <= span_width * 0.28 and box[2] <= span_width * 0.42 and (box[2] - box[0] + 1) <= span_width * 0.32
+        box
+        for box in boxes
+        if box[0] <= span_width * 0.28
+        and box[2] <= span_width * 0.42
+        and (box[2] - box[0] + 1) <= span_width * 0.32
     ]
     if len(left_boxes) < 2:
         return boxes
@@ -799,7 +854,11 @@ def _merge_left_marginal_boxes(boxes: list[list[int]], span_width: int, median_h
                 max(merged[2], other[2]),
                 max(merged[3], other[3]),
             ]
-            if vertical_gap <= median_height * 0.8 and horizontal_gap <= median_height * 1.2 and (union[3] - union[1] + 1) <= median_height * 4.8:
+            if (
+                vertical_gap <= median_height * 0.8
+                and horizontal_gap <= median_height * 1.2
+                and (union[3] - union[1] + 1) <= median_height * 4.8
+            ):
                 merged = union
                 consumed.add(other_index)
         merged_left.append(merged)
@@ -807,6 +866,7 @@ def _merge_left_marginal_boxes(boxes: list[list[int]], span_width: int, median_h
     left_set = {tuple(box) for box in left_boxes}
     remaining = [box for box in boxes if tuple(box) not in left_set]
     return remaining + merged_left
+
 
 def _refine_subspan_box(
     region: np.ndarray,
