@@ -56,10 +56,12 @@ class JobManager:
         *,
         max_queued_jobs: int = 32,
         job_ttl_seconds: float = 3600.0,
+        pipeline_lock: threading.Lock | None = None,
     ) -> None:
         self._pipeline = pipeline
         self._max_queued_jobs = max(1, int(max_queued_jobs))
         self._job_ttl_seconds = max(0.0, float(job_ttl_seconds))
+        self._pipeline_lock = pipeline_lock or threading.Lock()
         self._lock = threading.Lock()
         self._jobs: dict[str, JobRecord] = {}
         self._queue: queue.Queue[tuple[str, TranslationRequest] | None] = queue.Queue()
@@ -105,7 +107,8 @@ class JobManager:
                     job.updated_monotonic = now_mono
 
                 try:
-                    result = self._pipeline.translate(request)
+                    with self._pipeline_lock:
+                        result = self._pipeline.translate(request)
                 except InvalidPageError as exc:
                     self._finish_failed(job_id, str(exc), 400)
                 except TranslationPipelineError as exc:

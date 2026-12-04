@@ -146,6 +146,18 @@ curl -sS -D translated.headers -o translated.png \
   "http://127.0.0.1:8000/v2/jobs/$JOB_ID/result"
 ```
 
+## Batch / multi-Page translation (`/v2/batches`)
+
+Translate multiple Pages or a `.zip`/`.cbz` chapter archive sequentially through a shared lock
+so memory remains bounded to one Page and one model stage at a time:
+
+| Route | Purpose |
+|---|---|
+| `POST /v2/batches` | Upload either multiple `files` or a single `.zip`/`.cbz` `archive` (plus `target_lang`, optional `source_lang`, `extra_context`, `fail_fast`, `output_format` `zip`/`cbz`); returns `202 Accepted`. |
+| `GET /v2/batches/{batch_id}` | Poll batch `status` (`queued`, `running`, `completed`, `partial_failure`, `failed`, `cancelled`), `completed_pages`, `failed_pages`, and per-Page status entries. |
+| `GET /v2/batches/{batch_id}/result` | Download the translated `.zip`/`.cbz` archive (including `manifest.json`), with `X-Completed-Pages` and `X-Failed-Pages` headers (`409` while running). |
+| `DELETE /v2/batches/{batch_id}` | Cancel a queued/running batch or remove a finished batch record. |
+
 
 ## Client CLI
 

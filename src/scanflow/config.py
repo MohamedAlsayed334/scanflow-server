@@ -68,6 +68,8 @@ class Config:
     api_token: str | None = None
     job_ttl_seconds: float = 3600.0
     max_queued_jobs: int = 32
+    max_batch_pages: int = 50
+    max_batch_bytes: int = 100 * 1024 * 1024
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -86,4 +88,6 @@ class Config:
             api_token=api_token,
             job_ttl_seconds=_float_env("JOB_TTL_SECONDS", 3600.0),
             max_queued_jobs=_int_env("MAX_QUEUED_JOBS", 32),
+            max_batch_pages=_int_env("MAX_BATCH_PAGES", 50),
+            max_batch_bytes=_int_env("MAX_BATCH_BYTES", 100 * 1024 * 1024),
         )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 from contextlib import suppress
 from io import BytesIO
+import threading
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Security, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -10,6 +11,12 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
+from .batches import (
+    BatchManager,
+    BatchPageInput,
+    BatchRecord,
+    extract_pages_from_archive,
+)
 from .config import Config
 from .detection.page_detection import (
     SUPPORTED_PAGE_FORMATS,
@@ -60,6 +67,50 @@ class JobDeleteResponse(BaseModel):
     """Response returned by ``DELETE /v2/jobs/{job_id}``."""
 
     job_id: str
+    status: str
+
+
+class BatchSubmittedResponse(BaseModel):
+    """Accepted response returned by ``POST /v2/batches``."""
+
+    batch_id: str
+    status: str
+    total_pages: int
+    status_url: str
+    result_url: str
+
+
+class BatchPageStatusResponse(BaseModel):
+    """Per-Page status inside ``GET /v2/batches/{batch_id}``."""
+
+    filename: str
+    status: str
+    detected_source_lang: str | None = None
+    text_block_count: int | None = None
+    error: str | None = None
+
+
+class BatchStatusResponse(BaseModel):
+    """Status snapshot returned by ``GET /v2/batches/{batch_id}``."""
+
+    batch_id: str
+    status: str
+    total_pages: int
+    completed_pages: int
+    failed_pages: int
+    fail_fast: bool
+    output_format: str
+    created_at: str
+    updated_at: str
+    error: str | None = None
+    pages: list[BatchPageStatusResponse]
+    result_url: str | None = None
+
+
+class BatchDeleteResponse(BaseModel):
+    """Response returned by ``DELETE /v2/batches/{batch_id}``."""
+
+    batch_id: str
     status: str
 
 
@@ -139,19 +190,55 @@ def _job_status_response(job: JobRecord) -> JobStatusResponse:
     )
 
 
+def _batch_status_response(batch: BatchRecord) -> BatchStatusResponse:
+    has_archive = batch.status in {"completed", "partial_failure"}
+    return BatchStatusResponse(
+        batch_id=batch.batch_id,
+        status=batch.status,
+        total_pages=batch.total_pages,
+        completed_pages=batch.completed_pages,
+        failed_pages=batch.failed_pages,
+        fail_fast=batch.fail_fast,
+        output_format=batch.output_format,
+        created_at=batch.created_at,
+        updated_at=batch.updated_at,
+        error=batch.error,
+        pages=[
+            BatchPageStatusResponse(
+                filename=page.filename,
+                status=page.status,
+                detected_source_lang=page.detected_source_lang,
+                text_block_count=page.text_block_count,
+                error=page.error,
+            )
+            for page in batch.pages
+        ],
+        result_url=f"/v2/batches/{batch.batch_id}/result" if has_archive else None,
+    )
+
+
 def create_app(
     config: Config | None = None,
     *,
     pipeline: TranslationPipeline | None = None,
     job_manager: JobManager | None = None,
+    batch_manager: BatchManager | None = None,
 ) -> FastAPI:
     """Build the FastAPI application and its Page translation endpoints."""
     settings = config or Config.from_env()
     active_pipeline = pipeline or TranslationPipeline(settings)
+    pipeline_lock = threading.Lock()
     active_jobs = job_manager or JobManager(
         active_pipeline,
         max_queued_jobs=settings.max_queued_jobs,
         job_ttl_seconds=settings.job_ttl_seconds,
+        pipeline_lock=pipeline_lock,
+    )
+    active_batches = batch_manager or BatchManager(
+        active_pipeline,
+        max_queued_batches=settings.max_queued_jobs,
+        batch_ttl_seconds=settings.job_ttl_seconds,
+        pipeline_lock=pipeline_lock,
     )
     bearer_scheme = HTTPBearer(auto_error=False)
     api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -187,6 +274,7 @@ def create_app(
     app.state.config = settings
     app.state.pipeline = active_pipeline
     app.state.job_manager = active_jobs
+    app.state.batch_manager = active_batches
 
     @app.get(
         "/health",
@@ -399,6 +487,190 @@ def create_app(
         if job is None:
             raise HTTPException(status_code=404, detail="job not found")
         return JobDeleteResponse(job_id=job.job_id, status=job.status)
+
+    @app.post(
+        "/v2/batches",
+        status_code=202,
+        response_model=BatchSubmittedResponse,
+        summary="Enqueue a multi-Page or .zip/.cbz batch translation job",
+        responses={
+            400: {"description": "The batch request, archive, or Page upload is invalid."},
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            503: {"description": "The async batch queue is currently full."},
+        },
+    )
+    async def submit_batch(
+        _: None = Depends(_require_api_token),
+        files: list[UploadFile] | None = File(
+            default=None, description="Multiple Page images to translate in order."
+        ),
+        archive: UploadFile | None = File(
+            default=None, description="A .zip or .cbz archive containing Page images."
+        ),
+        target_lang: str | None = Form(
+            default=None, description="Target language code for all Pages in the batch."
+        ),
+        source_lang: str | None = Form(
+            default=None,
+            description="Optional Source language code; auto-detected per Page when omitted.",
+        ),
+        extra_context: str | None = Form(
+            default=None,
+            description="Optional shared chapter/context hint passed to the translator.",
+        ),
+        fail_fast: bool = Form(
+            default=False,
+            description="Stop the batch on the first Page error instead of isolating failures.",
+        ),
+        output_format: str = Form(
+            default="zip",
+            description="Output archive extension: 'zip' or 'cbz'.",
+        ),
+    ) -> BatchSubmittedResponse:
+        if (
+            target_lang not in SUPPORTED_TARGET_LANGS
+            or (source_lang is not None and source_lang not in SUPPORTED_SOURCE_LANGS)
+            or output_format not in {"zip", "cbz"}
+        ):
+            raise HTTPException(status_code=400, detail="invalid batch translation request")
+
+        upload_files = [f for f in (files or []) if f is not None]
+        if (bool(upload_files) and archive is not None) or (not upload_files and archive is None):
+            raise HTTPException(
+                status_code=400,
+                detail="supply either 'files' or a single '.zip'/'.cbz' 'archive'",
+            )
+
+        pages: list[BatchPageInput] = []
+        if archive is not None:
+            archive_bytes = await archive.read(settings.max_batch_bytes + 1)
+            if len(archive_bytes) > settings.max_batch_bytes:
+                raise HTTPException(status_code=400, detail="batch archive exceeds upload limit")
+            try:
+                pages = extract_pages_from_archive(
+                    archive_bytes,
+                    max_pages=settings.max_batch_pages,
+                    max_page_bytes=settings.max_upload_bytes,
+                    validate_page_fn=_valid_page_upload,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            if len(upload_files) > settings.max_batch_pages:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"batch exceeds maximum of {settings.max_batch_pages} Pages",
+                )
+            total_bytes = 0
+            for idx, item in enumerate(upload_files):
+                data = await item.read(settings.max_upload_bytes + 1)
+                total_bytes += len(data)
+                if total_bytes > settings.max_batch_bytes or not _valid_page_upload(
+                    data, settings.max_upload_bytes
+                ):
+                    raise HTTPException(status_code=400, detail="invalid Page upload in batch")
+                filename = item.filename or f"page_{idx + 1:03d}.png"
+                pages.append(BatchPageInput(filename=filename, page_bytes=data))
+
+        try:
+            batch = active_batches.submit(
+                pages,
+                target_lang=target_lang,
+                source_lang=source_lang,
+                extra_context=extra_context or None,
+                fail_fast=fail_fast,
+                output_format=output_format,  # type: ignore[arg-type]
+            )
+        except JobQueueFullError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        return BatchSubmittedResponse(
+            batch_id=batch.batch_id,
+            status=batch.status,
+            total_pages=batch.total_pages,
+            status_url=f"/v2/batches/{batch.batch_id}",
+            result_url=f"/v2/batches/{batch.batch_id}/result",
+        )
+
+    @app.get(
+        "/v2/batches/{batch_id}",
+        response_model=BatchStatusResponse,
+        summary="Get batch translation progress and per-Page status",
+        responses={
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            404: {"description": "The batch ID was not found or has expired."},
+        },
+    )
+    def get_batch_status(
+        batch_id: str, _: None = Depends(_require_api_token)
+    ) -> BatchStatusResponse:
+        batch = active_batches.get(batch_id)
+        if batch is None:
+            raise HTTPException(status_code=404, detail="batch not found")
+        return _batch_status_response(batch)
+
+    @app.get(
+        "/v2/batches/{batch_id}/result",
+        response_class=Response,
+        summary="Download translated batch archive (.zip or .cbz)",
+        responses={
+            200: {
+                "description": "ZIP/CBZ archive of translated Pages and manifest.json.",
+                "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+                "headers": {
+                    "X-Completed-Pages": {
+                        "description": "Number of Pages translated successfully.",
+                        "schema": {"type": "integer"},
+                    },
+                    "X-Failed-Pages": {
+                        "description": "Number of Pages that failed translation.",
+                        "schema": {"type": "integer"},
+                    },
+                },
+            },
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            404: {"description": "The batch ID was not found or has expired."},
+            409: {"description": "The batch is not completed yet or was cancelled."},
+            422: {"description": "All Pages in the batch failed or fail_fast aborted the batch."},
+            504: {"description": "Batch failed due to timeout or provider error."},
+        },
+    )
+    def get_batch_result(batch_id: str, _: None = Depends(_require_api_token)) -> Response:
+        batch = active_batches.get(batch_id)
+        if batch is None:
+            raise HTTPException(status_code=404, detail="batch not found")
+        if batch.status in {"queued", "running", "cancelled"}:
+            raise HTTPException(status_code=409, detail=f"batch is {batch.status}")
+        if batch.status == "failed" or batch.archive_bytes is None:
+            raise HTTPException(
+                status_code=batch.error_status_code or 500,
+                detail=batch.error or "batch translation failed",
+            )
+        ext = batch.output_format
+        return Response(
+            content=batch.archive_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="translated.{ext}"',
+                "X-Completed-Pages": str(batch.completed_pages),
+                "X-Failed-Pages": str(batch.failed_pages),
+            },
+        )
+
+    @app.delete(
+        "/v2/batches/{batch_id}",
+        response_model=BatchDeleteResponse,
+        summary="Cancel a queued/running batch or delete a finished batch",
+        responses={
+            401: {"description": "Missing or invalid API token when API_TOKEN is configured."},
+            404: {"description": "The batch ID was not found or has expired."},
+        },
+    )
+    def delete_batch(batch_id: str, _: None = Depends(_require_api_token)) -> BatchDeleteResponse:
+        batch = active_batches.cancel_or_delete(batch_id)
+        if batch is None:
+            raise HTTPException(status_code=404, detail="batch not found")
+        return BatchDeleteResponse(batch_id=batch.batch_id, status=batch.status)
 
     return app
 
