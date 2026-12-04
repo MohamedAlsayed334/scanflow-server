@@ -1,22 +1,21 @@
 """
 Speech bubble processing utilities.
 """
+
 import numpy as np
 import mahotas
-from typing import Optional
 from scanflow import imkit as imk
-
 
 
 def adjust_contrast_brightness(img: np.ndarray, contrast: float = 1.0, brightness: int = 0):
     """
     Adjusts contrast and brightness of an uint8 image.
-    
+
     Args:
         img: Input image
         contrast: Contrast adjustment factor
         brightness: Brightness adjustment value
-    
+
     Returns:
         Adjusted image
     """
@@ -27,10 +26,10 @@ def adjust_contrast_brightness(img: np.ndarray, contrast: float = 1.0, brightnes
 def make_bubble_mask(frame: np.ndarray):
     """
     Create a mask for speech bubbles.
-    
+
     Args:
         frame: Input image
-    
+
     Returns:
         Bubble mask
     """

@@ -30,6 +30,14 @@ When set to `yes`, PRs run through the same labels and states as issues, using t
 
 GitHub shares one number space across issues and PRs, so a bare `#42` may be either: resolve with `gh pr view 42` and fall back to `gh issue view 42`.
 
+## Pull request review verdicts
+
+Review is a merge gate, and the PR is its record. Before merging, `/code-review` posts its
+Standards and Spec verdict on the PR with
+`gh pr review <n> --comment --body "<verdict and findings>"`. An owner cannot approve their own
+PR, so a comment review is the record. Do not merge on a review that exists only in an agent
+transcript.
+
 ## When a skill says "publish to the issue tracker"
 
 Create a GitHub issue.

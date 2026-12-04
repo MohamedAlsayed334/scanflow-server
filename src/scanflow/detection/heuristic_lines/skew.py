@@ -6,8 +6,10 @@ from .geometry import _is_polygon_line, _line_axis_box
 from .scoring import _score_line_candidate
 from .clustering import _detect_lines_from_mask
 
+
 def _filter_noise_lines(lines: list[list[int]], direction: str) -> list[list[int]]:
     from .geometry import _line_axis_box, _is_polygon_line
+
     filtered = []
     for line in lines:
         x1, y1, x2, y2 = _line_axis_box(line)
@@ -35,6 +37,7 @@ def _filter_noise_lines(lines: list[list[int]], direction: str) -> list[list[int
         filtered.append(line)
     return filtered
 
+
 def _detect_horizontal_lines_skew_aware(text_mask: np.ndarray) -> list[list[int]]:
     base_lines = _filter_noise_lines(_detect_lines_from_mask(text_mask, "horizontal"), "horizontal")
     base_lines = _merge_aligned_horizontal_fragments(base_lines)
@@ -60,12 +63,11 @@ def _detect_horizontal_lines_skew_aware(text_mask: np.ndarray) -> list[list[int]
     coarse_angles = [-33, -24, -15, -6, 6, 15, 24, 33]
     best_coarse_angle = 0
     best_coarse_score = -1_000_000.0
-    best_coarse_lines = []
 
     for angle in coarse_angles:
         candidate = _filter_noise_lines(
             _detect_horizontal_lines_at_angle(text_mask, angle, xs, ys, xs_shifted, ys_shifted),
-            "horizontal"
+            "horizontal",
         )
         if not candidate:
             continue
@@ -77,7 +79,6 @@ def _detect_horizontal_lines_skew_aware(text_mask: np.ndarray) -> list[list[int]
         if score > best_coarse_score:
             best_coarse_score = score
             best_coarse_angle = angle
-            best_coarse_lines = candidate
 
     # If none of the coarse skewed angles significantly improve or match the 0-degree baseline,
     # we assume the text is perfectly horizontal (no skew) and skip the fine search entirely!
@@ -98,7 +99,7 @@ def _detect_horizontal_lines_skew_aware(text_mask: np.ndarray) -> list[list[int]
     for angle in fine_angles:
         candidate = _filter_noise_lines(
             _detect_horizontal_lines_at_angle(text_mask, angle, xs, ys, xs_shifted, ys_shifted),
-            "horizontal"
+            "horizontal",
         )
         if not candidate:
             continue
@@ -132,6 +133,7 @@ def _detect_horizontal_lines_skew_aware(text_mask: np.ndarray) -> list[list[int]
     if recovered_rows is not None:
         return recovered_rows
     return best_lines
+
 
 def _recover_multiline_base_rows(
     base_lines: list[list[int]],
@@ -192,11 +194,14 @@ def _recover_multiline_base_rows(
     if len(recovered_rows) < 3:
         return None
     centers_y = np.array(sorted((box[1] + box[3]) / 2.0 for box in recovered_rows), dtype=float)
-    if centers_y.size >= 2 and float(np.median(np.diff(centers_y))) < max(6.0, median_height * 0.45):
+    if centers_y.size >= 2 and float(np.median(np.diff(centers_y))) < max(
+        6.0, median_height * 0.45
+    ):
         return None
     if candidate_height < median_height * 2.4 or candidate_width < median_width * 0.95:
         return None
     return recovered_rows
+
 
 def _merge_aligned_horizontal_fragments(lines: list[list[int]]) -> list[list[int]]:
     if len(lines) <= 1 or any(_is_polygon_line(line) for line in lines):
@@ -217,7 +222,9 @@ def _merge_aligned_horizontal_fragments(lines: list[list[int]]) -> list[list[int
             row_center_y = (row_box[1] + row_box[3]) / 2.0
             vertical_overlap = min(row_box[3], box[3]) - max(row_box[1], box[1]) + 1
             min_height = min(row_box[3] - row_box[1] + 1, box[3] - box[1] + 1)
-            if vertical_overlap >= min_height * 0.45 or abs(center_y - row_center_y) <= max(5.0, median_height * 0.45):
+            if vertical_overlap >= min_height * 0.45 or abs(center_y - row_center_y) <= max(
+                5.0, median_height * 0.45
+            ):
                 matched_row = row
                 break
         if matched_row is None:
@@ -253,6 +260,7 @@ def _merge_aligned_horizontal_fragments(lines: list[list[int]]) -> list[list[int
         return lines
     return sorted(merged_boxes, key=lambda item: (item[1], item[0]))
 
+
 def _union_axis_boxes(boxes: list[list[int]]) -> list[int] | None:
     if not boxes:
         return None
@@ -262,6 +270,7 @@ def _union_axis_boxes(boxes: list[list[int]]) -> list[int] | None:
         max(box[2] for box in boxes),
         max(box[3] for box in boxes),
     ]
+
 
 def _detect_horizontal_lines_at_angle(
     text_mask: np.ndarray,
@@ -322,9 +331,14 @@ def _detect_horizontal_lines_at_angle(
         max_y = float(line_projected_y.max())
         if (max_x - min_x) < 4 and (max_y - min_y) < 4:
             continue
-        boxes.append(_quad_from_rotated_rect(min_x, min_y, max_x, max_y, center_x, center_y, sin_a, cos_a, width, height))
+        boxes.append(
+            _quad_from_rotated_rect(
+                min_x, min_y, max_x, max_y, center_x, center_y, sin_a, cos_a, width, height
+            )
+        )
 
     return boxes or [[0, 0, width, height]]
+
 
 def _quad_from_rotated_rect(
     min_x: float,
@@ -343,11 +357,14 @@ def _quad_from_rotated_rect(
     for projected_x, projected_y in corners:
         x = center_x + cos_a * projected_x - sin_a * projected_y
         y = center_y + sin_a * projected_x + cos_a * projected_y
-        points.append([
-            max(0, min(image_width, int(round(x)))),
-            max(0, min(image_height, int(round(y)))),
-        ])
+        points.append(
+            [
+                max(0, min(image_width, int(round(x)))),
+                max(0, min(image_height, int(round(y)))),
+            ]
+        )
     return points
+
 
 def _is_line_like_horizontal_quad_set(lines: list[list[int]]) -> bool:
     for line in lines:
@@ -360,11 +377,14 @@ def _is_line_like_horizontal_quad_set(lines: list[list[int]]) -> bool:
             return False
     return True
 
-def _has_reasonable_reduced_skew_thickness(base_lines: list[list[int]], candidate_lines: list[list[int]]) -> bool:
-    base_heights = np.array([
-        max(1, _line_axis_box(line)[3] - _line_axis_box(line)[1] + 1)
-        for line in base_lines
-    ], dtype=float)
+
+def _has_reasonable_reduced_skew_thickness(
+    base_lines: list[list[int]], candidate_lines: list[list[int]]
+) -> bool:
+    base_heights = np.array(
+        [max(1, _line_axis_box(line)[3] - _line_axis_box(line)[1] + 1) for line in base_lines],
+        dtype=float,
+    )
     if base_heights.size == 0:
         return False
 
@@ -377,6 +397,7 @@ def _has_reasonable_reduced_skew_thickness(base_lines: list[list[int]], candidat
         candidate_heights.append(max(1.0, float(np.linalg.norm(points[3] - points[0]))))
 
     return bool(candidate_heights) and max(candidate_heights) <= median_base_height * 2.6
+
 
 def _looks_like_distinct_horizontal_rows(lines: list[list[int]]) -> bool:
     boxes = [_line_axis_box(line) for line in lines]

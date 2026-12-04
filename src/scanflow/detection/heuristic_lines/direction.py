@@ -1,7 +1,7 @@
 from __future__ import annotations
-import numpy as np
 
 from .geometry import _line_axis_box, _union_box, _normalize_line
+
 
 def _infer_direction(lines: list[list[int]], block_box: list[int], source_language: str) -> str:
     if lines:
@@ -21,10 +21,18 @@ def _infer_direction(lines: list[list[int]], block_box: list[int], source_langua
     union = _union_box(lines) if lines else block_box
     return _fallback_direction(union, source_language)
 
+
 def _sort_lines(lines: list[list[int]], direction: str) -> list[list[int]]:
     if direction == "vertical":
-        return sorted((_normalize_line(line) for line in lines), key=lambda line: (-_line_axis_box(line)[0], _line_axis_box(line)[1]))
-    return sorted((_normalize_line(line) for line in lines), key=lambda line: (_line_axis_box(line)[1], _line_axis_box(line)[0]))
+        return sorted(
+            (_normalize_line(line) for line in lines),
+            key=lambda line: (-_line_axis_box(line)[0], _line_axis_box(line)[1]),
+        )
+    return sorted(
+        (_normalize_line(line) for line in lines),
+        key=lambda line: (_line_axis_box(line)[1], _line_axis_box(line)[0]),
+    )
+
 
 def _projection_hint(block: list[int], source_language: str) -> str | None:
     normalized = _normalize_source_language(source_language)
@@ -41,6 +49,7 @@ def _projection_hint(block: list[int], source_language: str) -> str | None:
         return "vertical"
     return None
 
+
 def _fallback_direction(box: list[int], source_language: str) -> str:
     width = max(1, box[2] - box[0])
     height = max(1, box[3] - box[1])
@@ -52,6 +61,7 @@ def _fallback_direction(box: list[int], source_language: str) -> str:
     if normalized in {"ja", "zh"} and 0.85 <= height / width <= 1.15:
         return "vertical" if height >= width * 0.9 else "horizontal"
     return aspect_direction
+
 
 def _normalize_source_language(source_language: str) -> str:
     value = (source_language or "").strip().lower()

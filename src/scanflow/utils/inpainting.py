@@ -41,13 +41,13 @@ def download_model(url, model_md5: str = None):
         if sys.stderr:
             sys.stderr.write('Downloading: "{}" to {}\n'.format(url, cached_file))
         try:
-            notify_download_event('start', os.path.basename(cached_file))
+            notify_download_event("start", os.path.basename(cached_file))
         except Exception:
             pass
         hash_prefix = None
         download_url_to_file(url, cached_file, hash_prefix, progress=True)
         try:
-            notify_download_event('end', os.path.basename(cached_file))
+            notify_download_event("end", os.path.basename(cached_file))
         except Exception:
             pass
         if model_md5:
@@ -60,7 +60,7 @@ def download_model(url, model_md5: str = None):
                     logger.error(
                         f"Model md5: {_md5}, expected md5: {model_md5}, wrong model deleted. Please retry or place the model manually.\n"
                     )
-                except:
+                except Exception:
                     logger.error(
                         f"Model md5: {_md5}, expected md5: {model_md5}, please delete {cached_file} and retry."
                     )
@@ -82,7 +82,9 @@ def handle_error(model_path, model_md5, e):
     if _md5 != model_md5:
         try:
             os.remove(model_path)
-            msg = f"Model md5: {_md5}, expected md5: {model_md5}, wrong model deleted. Please retry."
+            msg = (
+                f"Model md5: {_md5}, expected md5: {model_md5}, wrong model deleted. Please retry."
+            )
             logger.error(msg)
             raise RuntimeError(msg)
         except Exception:
@@ -114,12 +116,7 @@ def pil_to_bytes(pil_img, ext: str, quality: int = 95, exif_infos={}) -> bytes:
             except (ValueError, OSError):
                 pil_img.save(output, format=ext, **kwargs)
         else:
-            pil_img.save(
-                output, 
-                format=ext, 
-                quality=quality, 
-                **kwargs
-            )
+            pil_img.save(output, format=ext, quality=quality, **kwargs)
         image_bytes = output.getvalue()
     return image_bytes
 
@@ -134,7 +131,7 @@ def load_img(img_bytes, gray: bool = False, return_exif: bool = False):
 
     try:
         image = ImageOps.exif_transpose(image)
-    except:
+    except Exception:
         pass
 
     if gray:
@@ -163,9 +160,7 @@ def norm_img(np_img):
     return np_img
 
 
-def resize_max_size(
-    np_img, size_limit: int, interpolation=Image.Resampling.BICUBIC
-) -> np.ndarray:
+def resize_max_size(np_img, size_limit: int, interpolation=Image.Resampling.BICUBIC) -> np.ndarray:
     # Resize image's longer size to size_limit if longer size larger than size_limit
     h, w = np_img.shape[:2]
     if max(h, w) > size_limit:

@@ -28,3 +28,29 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+# Copied scanflow modules keep upstream naming and layout (ADR-0001); do not
+# churn them for style. New code is linted normally.
+[tool.ruff.lint.per-file-ignores]
+"src/scanflow/imkit/**" = ["E402", "E701", "E702"]
+"src/scanflow/detection/base.py" = ["E702"]
+"src/scanflow/detection/heuristic_lines/**" = ["E741"]
+"src/scanflow/detection/utils/text_lines.py" = ["E702"]
+"src/scanflow/inpainting/base.py" = ["E402", "E741"]
+"src/scanflow/ocr/factory.py" = ["E731"]
+"src/scanflow/rendering/hyphen_textwrap.py" = ["E731", "E741"]
+"src/scanflow/rendering/text/vertical_layout.py" = ["E701", "E741"]
+"src/scanflow/rendering/text_item.py" = ["E701"]
+"src/scanflow/utils/download.py" = ["E741"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+]
