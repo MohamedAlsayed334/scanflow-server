@@ -9,7 +9,7 @@ import {
   state,
 } from "./core.js";
 import { populateSnippets, renderIntegration } from "./integration.js";
-import { renderSettings } from "./settings.js";
+import { refreshTokensAndSettings } from "./settings.js";
 
 export function renderOverview(renderRoutesCb) {
   const info = state.info || {};
@@ -57,8 +57,9 @@ export async function refreshDiagnostics(onOverview) {
         ["ONNX intra-op threads (ORT_INTRA_OP_THREADS)", info.ort_intra_op_threads ? String(info.ort_intra_op_threads) : "0 (auto CPU cap)"],
         ["Auto text color (AUTO_TEXT_COLOR)", info.auto_text_color ? "true" : "false"],
         ["Default inpaint model", info.default_inpaint_model || "aot"],
+        ["Custom fonts uploaded", String((info.custom_fonts || []).length)],
         ["Workflow data dir", info.workflow_data_dir || "./data/workflows"],
-        ["Workflow command hooks", info.workflow_allow_commands ? "enabled" : "disabled (safe mode)"],
+        ["Workflow script hooks", info.workflow_allow_commands ? "enabled" : "disabled (safe mode)"],
       ];
       runtimeEl.innerHTML = items
         .map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`)
@@ -66,25 +67,27 @@ export async function refreshDiagnostics(onOverview) {
     }
 
     const list = $("fonts-list");
-    list.innerHTML = "";
-    for (const preset of info.font_presets || []) {
-      const row = document.createElement("div");
-      row.className = "font-row";
-      row.innerHTML = `
-        <div>
-          <strong>${escapeHtml(preset.family)}</strong>
-          <div class="muted small">Scripts: ${escapeHtml((preset.scripts || []).join(", "))}</div>
-        </div>
-        <span class="pill ${preset.cached ? "ok" : ""}">
-          ${preset.cached ? "cached" : "auto-install on render"}
-        </span>`;
-      list.appendChild(row);
+    if (list) {
+      list.innerHTML = "";
+      for (const preset of info.font_presets || []) {
+        const row = document.createElement("div");
+        row.className = "font-row";
+        row.innerHTML = `
+          <div>
+            <strong>${escapeHtml(preset.family)}</strong>
+            <div class="muted small">Scripts: ${escapeHtml((preset.scripts || []).join(", "))}</div>
+          </div>
+          <span class="pill ${preset.cached ? "ok" : ""}">
+            ${preset.cached ? "cached" : "auto-install on render"}
+          </span>`;
+        list.appendChild(row);
+      }
     }
 
     if (typeof onOverview === "function") onOverview();
     renderIntegration();
-    renderSettings();
     populateSnippets();
+    if (state.panel === "settings") refreshTokensAndSettings();
   } catch (error) {
     $("diag-json").textContent = `Diagnostics failed: ${error.message}`;
   }

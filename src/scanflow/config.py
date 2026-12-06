@@ -95,6 +95,7 @@ class Config:
     ort_intra_op_threads: int = 0
     workflow_data_dir: Path = Path("./data/workflows")
     workflow_allow_commands: bool = False
+    db_path: Path | None = None
     cors_allow_origins: tuple[str, ...] = ("*",)
 
     @classmethod
@@ -131,5 +132,6 @@ class Config:
             ort_intra_op_threads=_int_env("ORT_INTRA_OP_THREADS", 0),
             workflow_data_dir=Path(os.environ.get("WORKFLOW_DATA_DIR", "./data/workflows")),
             workflow_allow_commands=_bool_env("WORKFLOW_ALLOW_COMMANDS", False),
+            db_path=Path(os.environ.get("SCANFLOW_DB_PATH", "./data/scanflow.db")),
             cors_allow_origins=_csv_env("CORS_ALLOW_ORIGINS", ("*",)),
         )

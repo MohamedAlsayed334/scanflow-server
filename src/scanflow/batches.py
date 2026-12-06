@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .detection.page_detection import InvalidPageError
 from .jobs import JobQueueFullError
@@ -23,6 +23,9 @@ from .pipeline.translation_pipeline import (
     TranslationPipelineError,
     TranslationRequest,
 )
+
+if TYPE_CHECKING:
+    from .storage import Storage
 
 BatchStatus = Literal[
     "queued",
@@ -215,11 +218,13 @@ class BatchManager:
         max_queued_batches: int = 32,
         batch_ttl_seconds: float = 3600.0,
         pipeline_lock: threading.Lock | None = None,
+        storage: "Storage | None" = None,
     ) -> None:
         self._pipeline = pipeline
         self._max_queued_batches = max(1, int(max_queued_batches))
         self._batch_ttl_seconds = max(0.0, float(batch_ttl_seconds))
         self._pipeline_lock = pipeline_lock
+        self._storage = storage
         self._lock = threading.Lock()
         self._batches: dict[str, BatchRecord] = {}
         self._queue: queue.Queue[_BatchWorkItem | None] = queue.Queue()
@@ -273,6 +278,8 @@ class BatchManager:
             batch.status = "running"
             batch.updated_at = _utc_now_iso()
             batch.updated_monotonic = time.monotonic()
+            snap = self._snapshot(batch)
+        self._persist_batch(snap)
 
         rendered: list[tuple[str, bytes]] = []
         used_names: set[str] = set()
@@ -331,6 +338,7 @@ class BatchManager:
 
             last_error = err_msg
             last_error_code = err_code
+            fail_fast_snap: BatchRecord | None = None
             with self._lock:
                 batch = self._batches.get(item.batch_id)
                 if batch is None or batch.status == "cancelled":
@@ -349,9 +357,13 @@ class BatchManager:
                     batch.archive_bytes = None
                     batch.updated_at = _utc_now_iso()
                     batch.updated_monotonic = time.monotonic()
-                    return
-                batch.updated_at = _utc_now_iso()
-                batch.updated_monotonic = time.monotonic()
+                    fail_fast_snap = self._snapshot(batch)
+                else:
+                    batch.updated_at = _utc_now_iso()
+                    batch.updated_monotonic = time.monotonic()
+            if fail_fast_snap is not None:
+                self._persist_batch(fail_fast_snap)
+                return
 
         with self._lock:
             batch = self._batches.get(item.batch_id)
@@ -369,6 +381,36 @@ class BatchManager:
                     batch.error = f"{batch.failed_pages} of {batch.total_pages} Pages failed"
             batch.updated_at = _utc_now_iso()
             batch.updated_monotonic = time.monotonic()
+            snap = self._snapshot(batch)
+        self._persist_batch(snap)
+
+    def _persist_batch(self, batch: BatchRecord) -> None:
+        if self._storage is None:
+            return
+        self._storage.upsert_batch_history(
+            {
+                "batch_id": batch.batch_id,
+                "status": batch.status,
+                "total_pages": batch.total_pages,
+                "completed_pages": batch.completed_pages,
+                "failed_pages": batch.failed_pages,
+                "fail_fast": batch.fail_fast,
+                "output_format": batch.output_format,
+                "error": batch.error,
+                "pages": [
+                    {
+                        "filename": p.filename,
+                        "status": p.status,
+                        "detected_source_lang": p.detected_source_lang,
+                        "text_block_count": p.text_block_count,
+                        "error": p.error,
+                    }
+                    for p in batch.pages
+                ],
+                "created_at": batch.created_at,
+                "updated_at": batch.updated_at,
+            }
+        )
 
     def submit(
         self,
@@ -430,7 +472,9 @@ class BatchManager:
                     font_family=font_family,
                 )
             )
-            return self._snapshot(record)
+            snap = self._snapshot(record)
+        self._persist_batch(snap)
+        return snap
 
     def get(self, batch_id: str) -> BatchRecord | None:
         """Return a snapshot of the batch if present and unexpired."""
@@ -441,19 +485,34 @@ class BatchManager:
             return self._snapshot(batch) if batch is not None else None
 
     def list_batches(self) -> list[BatchRecord]:
-        """Return snapshots of all unexpired batches ordered newest-first."""
+        """Return snapshots of active batches plus persisted batch history."""
         now_mono = time.monotonic()
         with self._lock:
             self._prune_expired_locked(now_mono)
-            batches = sorted(
-                self._batches.values(),
-                key=lambda item: item.created_monotonic,
-                reverse=True,
-            )
-            return [
-                replace(batch, pages=[replace(p) for p in batch.pages], archive_bytes=None)
-                for batch in batches
-            ]
+            by_id: dict[str, BatchRecord] = {}
+            if self._storage is not None:
+                for row in self._storage.list_batch_history():
+                    by_id[row["batch_id"]] = BatchRecord(
+                        batch_id=row["batch_id"],
+                        status=row["status"],
+                        total_pages=row["total_pages"],
+                        completed_pages=row["completed_pages"],
+                        failed_pages=row["failed_pages"],
+                        fail_fast=row["fail_fast"],
+                        output_format=row["output_format"],
+                        created_at=row["created_at"],
+                        updated_at=row["updated_at"],
+                        created_monotonic=0.0,
+                        updated_monotonic=0.0,
+                        error=row.get("error"),
+                        pages=[BatchPageStatus(**p) for p in row.get("pages", [])],
+                        archive_bytes=None,
+                    )
+            for batch_id, batch in self._batches.items():
+                by_id[batch_id] = replace(
+                    batch, pages=[replace(p) for p in batch.pages], archive_bytes=None
+                )
+            return sorted(by_id.values(), key=lambda item: item.created_at, reverse=True)
 
     def cancel_or_delete(self, batch_id: str) -> BatchRecord | None:
         """Cancel a queued/running batch or delete a finished batch record."""
@@ -462,16 +521,22 @@ class BatchManager:
             self._prune_expired_locked(now_mono)
             batch = self._batches.get(batch_id)
             if batch is None:
+                if self._storage is not None:
+                    self._storage.delete_batch_history(batch_id)
                 return None
             if batch.status in _FINISHED_BATCH_STATUSES:
                 snapshot = self._snapshot(batch)
                 del self._batches[batch_id]
+                if self._storage is not None:
+                    self._storage.delete_batch_history(batch_id)
                 return snapshot
             batch.status = "cancelled"
             batch.archive_bytes = None
             batch.updated_at = _utc_now_iso()
             batch.updated_monotonic = now_mono
-            return self._snapshot(batch)
+            snap = self._snapshot(batch)
+        self._persist_batch(snap)
+        return snap
 
     def shutdown(self, timeout: float = 2.0) -> None:
         """Stop the batch worker thread if started."""

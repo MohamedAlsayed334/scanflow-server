@@ -27,7 +27,7 @@ export const ENDPOINTS = [
     auth: "public",
     summary: "Runtime capabilities",
     description:
-      "Returns supported languages, inpainting models, font presets, RAM/CPU tuning flags, workflow capability flags, limits, and auth mode.",
+      "Returns supported languages, inpainting models, presets & custom fonts, tuning flags, and auth status.",
     params: [],
     returns: "JSON describing capabilities and runtime settings.",
     example: (origin) => `curl -sS ${origin}/v2/info`,
@@ -38,23 +38,32 @@ export const ENDPOINTS = [
     path: "/translate-image",
     auth: "token",
     summary: "Synchronous single Page",
-    description:
-      "Uploads one Page and waits for the translated PNG. Best for scripts and quick Pages.",
+    description: "Uploads one Page and returns the translated PNG synchronously.",
     params: [
       ["file", "multipart", "yes", "Page image: PNG, JPEG, or WebP."],
       ["target_lang", "form", "yes", "Target language code, e.g. ar or en."],
-      ["source_lang", "form", "no", "Omit to auto-detect; en, zh, ja on v1."],
+      ["source_lang", "form", "no", "Omit to auto-detect."],
       ["extra_context", "form", "no", "Translator hint; never rendered."],
-      ["inpaint_model", "form", "no", "aot (default) or lama."],
-      ["font_family", "form", "no", "auto or a preset/custom font family."],
+      ["inpaint_model", "form", "no", "aot or lama."],
+      ["font_family", "form", "no", "auto, preset, or uploaded custom font family."],
     ],
-    returns:
-      "200 image/png with X-Detected-Source-Lang, X-Text-Block-Count, X-Inpaint-Model, and X-Font-Family.",
-    example: (origin) => `curl -sS -D headers.txt -o translated.png \\
-  -H "Authorization: Bearer $API_TOKEN" \\
-  -F "file=@page.png;type=image/png" \\
-  -F "target_lang=ar" \\
-  ${origin}/translate-image`,
+    returns: "200 image/png with metadata headers.",
+    example: (origin) => `curl -sS -o translated.png -H "Authorization: Bearer $API_TOKEN" -F "file=@page.png" -F "target_lang=ar" ${origin}/translate-image`,
+  },
+  {
+    group: "Translation",
+    method: "POST",
+    path: "/v2/debug/inspect",
+    auth: "token",
+    summary: "Stage-by-stage debug layers",
+    description:
+      "Translates one Page and returns base64 PNG layers for detected boxes, inpaint mask, cleaned page, final PNG, and block OCR/translations.",
+    params: [
+      ["file", "multipart", "yes", "Page image."],
+      ["target_lang", "form", "yes", "Target language code."],
+    ],
+    returns: "JSON with boxes_png, mask_png, cleaned_png, final_png, and blocks.",
+    example: (origin) => `curl -sS -H "Authorization: Bearer $API_TOKEN" -F "file=@page.png" -F "target_lang=ar" ${origin}/v2/debug/inspect`,
   },
   {
     group: "Async jobs",
@@ -62,66 +71,25 @@ export const ENDPOINTS = [
     path: "/v2/jobs",
     auth: "token",
     summary: "Enqueue a Page job",
-    description:
-      "Validates and enqueues one Page on the bounded single-worker queue.",
+    description: "Validates and enqueues one Page on the single-worker queue.",
     params: [
       ["file", "multipart", "yes", "Page image."],
       ["target_lang", "form", "yes", "Target language code."],
-      ["source_lang", "form", "no", "Optional source language; auto-detected."],
-      ["ocr_retry", "form", "no", "Cross-engine OCR retry override."],
-      ["glossary", "form", "no", "JSON object mapping source terms to translations."],
-      ["inpaint_model", "form", "no", "aot or lama."],
-      ["font_family", "form", "no", "auto or font family."],
+      ["glossary", "form", "no", "JSON term map."],
     ],
-    returns: "202 with job_id, status, status_url, and result_url.",
-    example: (origin) => `curl -sS -X POST ${origin}/v2/jobs \\
-  -H "Authorization: Bearer $API_TOKEN" \\
-  -F "file=@page.png;type=image/png" \\
-  -F "target_lang=ar"`,
+    returns: "202 with job_id, status_url, and result_url.",
+    example: (origin) => `curl -sS -X POST ${origin}/v2/jobs -H "Authorization: Bearer $API_TOKEN" -F "file=@page.png" -F "target_lang=ar"`,
   },
   {
     group: "Async jobs",
     method: "GET",
     path: "/v2/jobs",
     auth: "token",
-    summary: "List recent and active jobs",
-    description: "Lists unexpired async jobs ordered newest-first.",
+    summary: "List active & saved jobs",
+    description: "Lists active and SQLite-persisted job history.",
     params: [],
     returns: "JSON object with jobs array.",
     example: (origin) => `curl -sS -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/jobs`,
-  },
-  {
-    group: "Async jobs",
-    method: "GET",
-    path: "/v2/jobs/{job_id}",
-    auth: "token",
-    summary: "Poll job status",
-    description: "Returns status, pipeline stage, timestamps, error, and result_url.",
-    params: [["job_id", "path", "yes", "Identifier returned by POST /v2/jobs."]],
-    returns: "Job status JSON.",
-    example: (origin) => `curl -sS -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/jobs/JOB_ID`,
-  },
-  {
-    group: "Async jobs",
-    method: "GET",
-    path: "/v2/jobs/{job_id}/result",
-    auth: "token",
-    summary: "Download job PNG",
-    description: "Downloads the finished Page as image/png.",
-    params: [["job_id", "path", "yes", "Identifier returned by POST /v2/jobs."]],
-    returns: "200 image/png with metadata headers.",
-    example: (origin) => `curl -sS -o translated.png -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/jobs/JOB_ID/result`,
-  },
-  {
-    group: "Async jobs",
-    method: "DELETE",
-    path: "/v2/jobs/{job_id}",
-    auth: "token",
-    summary: "Cancel or delete a job",
-    description: "Cancels a queued/running job or removes a finished job.",
-    params: [["job_id", "path", "yes", "Job identifier."]],
-    returns: "JSON with job_id and resulting status.",
-    example: (origin) => `curl -sS -X DELETE -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/jobs/JOB_ID`,
   },
   {
     group: "Batches",
@@ -134,33 +102,34 @@ export const ENDPOINTS = [
       ["files", "multipart", "one of", "Multiple Page images."],
       ["archive", "multipart", "one of", "One .zip or .cbz archive."],
       ["target_lang", "form", "yes", "Target language."],
-      ["output_format", "form", "no", "zip (default) or cbz."],
-      ["fail_fast", "form", "no", "Stop on first error."],
     ],
-    returns: "202 with batch_id, total_pages, status_url, and result_url.",
+    returns: "202 with batch_id and status_url.",
     example: (origin) => `curl -sS -X POST ${origin}/v2/batches -H "Authorization: Bearer $API_TOKEN" -F "archive=@chapter.cbz" -F "target_lang=ar"`,
   },
   {
-    group: "Batches",
+    group: "Fonts",
     method: "GET",
-    path: "/v2/batches",
+    path: "/v2/fonts",
     auth: "token",
-    summary: "List recent and active batches",
-    description: "Lists unexpired batch translation runs ordered newest-first.",
+    summary: "List presets & uploaded fonts",
+    description: "Lists built-in presets, custom uploaded fonts, and per-language defaults.",
     params: [],
-    returns: "JSON object with batches array.",
-    example: (origin) => `curl -sS -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/batches`,
+    returns: "JSON with presets, custom, and defaults.",
+    example: (origin) => `curl -sS -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/fonts`,
   },
   {
-    group: "Batches",
-    method: "GET",
-    path: "/v2/batches/{batch_id}/result",
+    group: "Fonts",
+    method: "POST",
+    path: "/v2/fonts/upload",
     auth: "token",
-    summary: "Download batch archive",
-    description: "Downloads the translated .zip/.cbz archive with manifest.json.",
-    params: [["batch_id", "path", "yes", "Batch identifier."]],
-    returns: "200 application/zip.",
-    example: (origin) => `curl -sS -OJ -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/batches/BATCH_ID/result`,
+    summary: "Upload a .ttf / .otf font",
+    description: "Validates and stores a custom font on the server for Qt rendering.",
+    params: [
+      ["file", "multipart", "yes", ".ttf or .otf font file."],
+      ["scripts", "form", "no", "Comma-separated language codes, e.g. ar,en."],
+    ],
+    returns: "201 with saved custom font metadata.",
+    example: (origin) => `curl -sS -X POST ${origin}/v2/fonts/upload -H "Authorization: Bearer $API_TOKEN" -F "file=@comic.ttf" -F "scripts=ar"`,
   },
   {
     group: "Workflows",
@@ -168,7 +137,7 @@ export const ENDPOINTS = [
     path: "/v2/workflows",
     auth: "token",
     summary: "List workflows & runs",
-    description: "Returns saved script/folder/URL workflows and recent execution runs.",
+    description: "Returns saved scheduled/script workflows and run history.",
     params: [],
     returns: "JSON with workflows and runs arrays.",
     example: (origin) => `curl -sS -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/workflows`,
@@ -178,16 +147,11 @@ export const ENDPOINTS = [
     method: "POST",
     path: "/v2/workflows",
     auth: "token",
-    summary: "Create or update a workflow",
-    description: "Defines a reusable source -> pipeline -> destination workflow.",
-    params: [
-      ["name", "json", "yes", "Workflow display name."],
-      ["source_type", "json", "yes", "local_dir, url_list, or command."],
-      ["destination_type", "json", "yes", "archive, local_dir, or webhook."],
-      ["pipeline_config", "json", "yes", "target_lang, source_lang, inpaint_model, font_family."],
-    ],
+    summary: "Save workflow & schedule",
+    description: "Creates or updates a workflow with manual/interval/cron/watch trigger.",
+    params: [],
     returns: "201 with saved workflow definition.",
-    example: (origin) => `curl -sS -X POST ${origin}/v2/workflows -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" -d '{"name":"Ch1","source_type":"local_dir","source_config":{"path":"inbox"},"destination_type":"archive","destination_config":{"format":"cbz"},"pipeline_config":{"target_lang":"ar"}}'`,
+    example: (origin) => `curl -sS -X POST ${origin}/v2/workflows -H "Authorization: Bearer $API_TOKEN" -H "Content-Type: application/json" -d '{}'`,
   },
   {
     group: "Workflows",
@@ -196,38 +160,16 @@ export const ENDPOINTS = [
     auth: "token",
     summary: "Trigger a workflow run",
     description: "Queues a workflow run on the single-worker pipeline lock.",
-    params: [["workflow_id", "path", "yes", "Saved workflow ID."]],
-    returns: "202 with run_id and initial status.",
+    params: [["workflow_id", "path", "yes", "Workflow ID."]],
+    returns: "202 with run_id.",
     example: (origin) => `curl -sS -X POST -H "Authorization: Bearer $API_TOKEN" ${origin}/v2/workflows/WORKFLOW_ID/run`,
-  },
-  {
-    group: "Admin session",
-    method: "POST",
-    path: "/admin/login",
-    auth: "admin",
-    summary: "Create an admin session",
-    description: "Verifies ADMIN_PASSWORD and sets an HttpOnly session cookie.",
-    params: [["password", "json", "yes", "Admin password."]],
-    returns: "JSON + Set-Cookie.",
-    example: (origin) => `curl -sS -c cookies.txt -X POST -H "Content-Type: application/json" -d '{"password":"$ADMIN_PASSWORD"}' ${origin}/admin/login`,
-  },
-  {
-    group: "Admin session",
-    method: "GET",
-    path: "/admin/api-token",
-    auth: "admin",
-    summary: "Reveal the request token",
-    description: "Returns API_TOKEN to an authenticated admin session.",
-    params: [],
-    returns: "configured and api_token.",
-    example: (origin) => `curl -sS -b cookies.txt ${origin}/admin/api-token`,
   },
 ];
 
 export function renderSidebarRoutes() {
   const container = $("sidebar-routes");
   if (!container) return;
-  const routes = ENDPOINTS.filter((endpoint) => endpoint.auth !== "admin").slice(0, 6);
+  const routes = ENDPOINTS.slice(0, 7);
   container.innerHTML = routes
     .map(
       (endpoint) => `
@@ -312,6 +254,12 @@ export function renderEndpointList() {
         </div>`
     )
     .join("");
+}
+
+export function setAllEndpointsExpanded(open) {
+  document.querySelectorAll("#endpoint-list details.endpoint-card").forEach((el) => {
+    el.open = open;
+  });
 }
 
 export function useEndpointInRunner(method, path) {

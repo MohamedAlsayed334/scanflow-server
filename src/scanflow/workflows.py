@@ -1,4 +1,4 @@
-"""Extensible script/workflow automation engine with pluggable sources and destinations."""
+"""Extensible workflow & scheduler automation engine backed by SQLite."""
 
 from __future__ import annotations
 
@@ -7,16 +7,17 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone
-from io import BytesIO
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -32,8 +33,12 @@ from .pipeline.translation_pipeline import (
     TranslationRequest,
 )
 
+if TYPE_CHECKING:
+    from .storage import Storage
+
 SourceType = Literal["local_dir", "url_list", "command"]
 DestinationType = Literal["archive", "local_dir", "webhook"]
+TriggerType = Literal["manual", "interval", "cron", "watch"]
 RunStatus = Literal["queued", "running", "completed", "partial_failure", "failed", "cancelled"]
 PageStatus = Literal["pending", "running", "completed", "failed", "skipped"]
 
@@ -56,12 +61,12 @@ SOURCE_CAPABILITIES: list[dict[str, Any]] = [
     },
     {
         "type": "command",
-        "label": "Custom script / command hook",
+        "label": "Python / Shell script runner",
         "description": (
-            "Run a script that outputs local paths (under WORKFLOW_DATA_DIR) or image URLs "
-            "(requires WORKFLOW_ALLOW_COMMANDS=true)."
+            "Write a Python or Bash script (or command) that prints image paths/URLs or saves "
+            "images into $WORKFLOW_WORK_DIR (requires WORKFLOW_ALLOW_COMMANDS=true)."
         ),
-        "fields": ["command", "timeout_seconds"],
+        "fields": ["interpreter", "script", "command", "timeout_seconds"],
     },
 ]
 
@@ -69,7 +74,7 @@ DESTINATION_CAPABILITIES: list[dict[str, Any]] = [
     {
         "type": "archive",
         "label": "Downloadable .zip / .cbz archive",
-        "description": "Bundle translated PNGs and manifest.json for download from the Workflows page.",
+        "description": "Bundle translated PNGs and manifest.json on disk for download.",
         "fields": ["format"],
     },
     {
@@ -86,15 +91,99 @@ DESTINATION_CAPABILITIES: list[dict[str, Any]] = [
     },
 ]
 
+TRIGGER_CAPABILITIES: list[dict[str, Any]] = [
+    {"type": "manual", "label": "Manual run only"},
+    {"type": "interval", "label": "Interval timer (every N minutes)"},
+    {"type": "cron", "label": "Cron schedule (5-field UTC)"},
+    {"type": "watch", "label": "Folder watcher (new images only)"},
+]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return _utc_now().isoformat()
 
 
 def _sanitize_filename(name: str, fallback: str) -> str:
     stem = Path(name).stem or fallback
     safe_stem = _SAFE_NAME_RE.sub("_", stem).strip("._") or fallback
     return f"{safe_stem}.png"
+
+
+def _parse_cron_field(expr: str, min_val: int, max_val: int) -> set[int]:
+    values: set[int] = set()
+    for part in expr.split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError(f"empty cron part in {expr!r}")
+        if "/" in part:
+            base, step_raw = part.split("/", 1)
+            step = int(step_raw)
+            if step <= 0:
+                raise ValueError("cron step must be positive")
+        else:
+            base, step = part, 1
+
+        if base == "*":
+            start, end = min_val, max_val
+        elif "-" in base:
+            lo_raw, hi_raw = base.split("-", 1)
+            start, end = int(lo_raw), int(hi_raw)
+            if start < min_val or end > max_val or start > end:
+                raise ValueError(f"cron range out of bounds: {part!r}")
+        else:
+            val = int(base)
+            if val < min_val or val > max_val:
+                raise ValueError(f"cron value out of bounds: {val}")
+            if step == 1:
+                values.add(val)
+                continue
+            start, end = val, max_val
+
+        values.update(range(start, end + 1, step))
+    if not values:
+        raise ValueError(f"cron field matched nothing: {expr!r}")
+    return values
+
+
+def parse_cron_expression(expr: str) -> tuple[set[int], set[int], set[int], set[int], set[int]]:
+    """Parse a 5-field ``min hour dom month dow`` cron expression."""
+    fields = (expr or "").strip().split()
+    if len(fields) != 5:
+        raise ValueError("cron expression must have 5 space-separated fields (min hour dom month dow)")
+    minutes = _parse_cron_field(fields[0], 0, 59)
+    hours = _parse_cron_field(fields[1], 0, 23)
+    dom = _parse_cron_field(fields[2], 1, 31)
+    months = _parse_cron_field(fields[3], 1, 12)
+    dow_raw = _parse_cron_field(fields[4], 0, 7)
+    dow = {(0 if d == 7 else d) for d in dow_raw}
+    return minutes, hours, dom, months, dow
+
+
+def cron_matches(parsed: tuple[set[int], set[int], set[int], set[int], set[int]], dt: datetime) -> bool:
+    minutes, hours, dom, months, dow = parsed
+    py_dow = (dt.weekday() + 1) % 7  # Sunday=0 .. Saturday=6
+    return (
+        dt.minute in minutes
+        and dt.hour in hours
+        and dt.day in dom
+        and dt.month in months
+        and py_dow in dow
+    )
+
+
+def compute_next_cron_run(expr: str, after: datetime) -> datetime:
+    parsed = parse_cron_expression(expr)
+    candidate = after.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    # Search up to 31 days ahead in 1-minute increments.
+    for _ in range(31 * 24 * 60):
+        if cron_matches(parsed, candidate):
+            return candidate
+        candidate += timedelta(minutes=1)
+    return after + timedelta(days=1)
 
 
 def resolve_safe_workflow_path(raw_path: str, base_dir: Path, *, create: bool = False) -> Path:
@@ -128,6 +217,11 @@ class WorkflowDefinition:
     destination_type: DestinationType = "archive"
     destination_config: dict[str, Any] = field(default_factory=dict)
     pipeline_config: dict[str, Any] = field(default_factory=dict)
+    trigger_type: TriggerType = "manual"
+    trigger_config: dict[str, Any] = field(default_factory=dict)
+    enabled: bool = True
+    last_run_at: str | None = None
+    next_run_at: str | None = None
     created_at: str = field(default_factory=_utc_now_iso)
     updated_at: str = field(default_factory=_utc_now_iso)
 
@@ -161,10 +255,12 @@ class WorkflowRunRecord:
     updated_at: str
     created_monotonic: float
     updated_monotonic: float
+    trigger_reason: str = "manual"
     error: str | None = None
     logs: list[str] = field(default_factory=list)
     pages: list[WorkflowRunPage] = field(default_factory=list)
     archive_format: str = "zip"
+    archive_path: str | None = None
     archive_bytes: bytes | None = None
 
 
@@ -183,7 +279,7 @@ def validate_workflow_payload(
     if source_type not in {"local_dir", "url_list", "command"}:
         raise ValueError(f"unsupported source_type: {source_type!r}")
     if source_type == "command" and not allow_commands:
-        raise ValueError("command source hooks require WORKFLOW_ALLOW_COMMANDS=true")
+        raise ValueError("script/command hooks require WORKFLOW_ALLOW_COMMANDS=true")
 
     source_config = dict(payload.get("source_config") or {})
     if source_type == "local_dir":
@@ -203,9 +299,15 @@ def validate_workflow_payload(
                 raise ValueError(f"invalid image URL: {url!r}")
         source_config["urls"] = urls
     elif source_type == "command":
+        script = str(source_config.get("script") or "").strip()
         cmd = str(source_config.get("command") or "").strip()
-        if not cmd:
-            raise ValueError("command source requires a non-empty command")
+        if not script and not cmd:
+            raise ValueError("command source requires either a script body or a command")
+        interpreter = str(source_config.get("interpreter") or "python").strip().lower()
+        if interpreter not in {"python", "bash"}:
+            raise ValueError("script interpreter must be 'python' or 'bash'")
+        source_config["interpreter"] = interpreter
+        source_config["script"] = script
         source_config["command"] = cmd
         source_config["timeout_seconds"] = max(
             1.0, min(300.0, float(source_config.get("timeout_seconds") or 30.0))
@@ -230,6 +332,25 @@ def validate_workflow_payload(
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("webhook destination requires a valid http(s) URL")
         destination_config["url"] = url
+
+    trigger_type = str(payload.get("trigger_type") or "manual").strip()
+    if trigger_type not in {"manual", "interval", "cron", "watch"}:
+        raise ValueError(f"unsupported trigger_type: {trigger_type!r}")
+    trigger_config = dict(payload.get("trigger_config") or {})
+    if trigger_type == "interval":
+        interval_minutes = max(1, int(trigger_config.get("interval_minutes") or 15))
+        trigger_config = {"interval_minutes": interval_minutes}
+    elif trigger_type == "cron":
+        cron_expr = str(trigger_config.get("cron") or "").strip()
+        parse_cron_expression(cron_expr)
+        trigger_config = {"cron": cron_expr}
+    elif trigger_type == "watch":
+        if source_type != "local_dir":
+            raise ValueError("folder watcher trigger requires source_type='local_dir'")
+        poll_seconds = max(5, int(trigger_config.get("poll_seconds") or 15))
+        trigger_config = {"poll_seconds": poll_seconds}
+    else:
+        trigger_config = {}
 
     pipe = dict(payload.get("pipeline_config") or {})
     target_lang = str(pipe.get("target_lang") or "ar").strip()
@@ -272,11 +393,35 @@ def validate_workflow_payload(
         "destination_type": destination_type,
         "destination_config": destination_config,
         "pipeline_config": normalized_pipe,
+        "trigger_type": trigger_type,
+        "trigger_config": trigger_config,
+        "enabled": bool(payload.get("enabled", True)),
     }
 
 
+def _compute_next_run_iso(
+    trigger_type: str,
+    trigger_config: dict[str, Any],
+    *,
+    enabled: bool,
+    now: datetime | None = None,
+) -> str | None:
+    if not enabled or trigger_type == "manual":
+        return None
+    ref = now or _utc_now()
+    if trigger_type == "interval":
+        mins = max(1, int(trigger_config.get("interval_minutes") or 15))
+        return (ref + timedelta(minutes=mins)).isoformat()
+    if trigger_type == "cron":
+        return compute_next_cron_run(str(trigger_config.get("cron") or "0 * * * *"), ref).isoformat()
+    if trigger_type == "watch":
+        secs = max(5, int(trigger_config.get("poll_seconds") or 15))
+        return (ref + timedelta(seconds=secs)).isoformat()
+    return None
+
+
 class WorkflowManager:
-    """Manages saved workflow definitions and sequential background workflow runs."""
+    """Manages saved workflows, triggers/scheduler, and sequential background runs."""
 
     def __init__(
         self,
@@ -291,6 +436,8 @@ class WorkflowManager:
         pipeline_lock: threading.Lock | None = None,
         validate_page_fn: Callable[[bytes, int], bool] | None = None,
         http_client_factory: Callable[[], httpx.Client] | None = None,
+        storage: "Storage | None" = None,
+        scheduler_poll_seconds: float = 5.0,
     ) -> None:
         self._pipeline = pipeline
         self._data_dir = Path(data_dir)
@@ -304,17 +451,42 @@ class WorkflowManager:
         self._http_client_factory = http_client_factory or (
             lambda: httpx.Client(timeout=30.0, follow_redirects=True)
         )
+        self._storage = storage
+        self._scheduler_poll_seconds = max(0.5, float(scheduler_poll_seconds))
 
         self._lock = threading.Lock()
         self._workflows: dict[str, WorkflowDefinition] = {}
         self._runs: dict[str, WorkflowRunRecord] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._worker: threading.Thread | None = None
+        self._scheduler_stop = threading.Event()
+        self._scheduler_thread: threading.Thread | None = None
         self._stopping = False
         self._store_path = self._data_dir / "workflows.json"
         self._load_definitions()
 
     def _load_definitions(self) -> None:
+        if self._storage is not None:
+            for item in self._storage.list_workflows():
+                try:
+                    wf = WorkflowDefinition(**item)
+                    self._workflows[wf.workflow_id] = wf
+                except TypeError:
+                    continue
+            for run_row in self._storage.list_workflow_runs():
+                try:
+                    pages = [WorkflowRunPage(**p) for p in run_row.pop("pages", [])]
+                    rec = WorkflowRunRecord(
+                        created_monotonic=0.0,
+                        updated_monotonic=0.0,
+                        pages=pages,
+                        **run_row,
+                    )
+                    self._runs[rec.run_id] = rec
+                except TypeError:
+                    continue
+            return
+
         if not self._store_path.is_file():
             return
         try:
@@ -328,11 +500,38 @@ class WorkflowManager:
             except TypeError:
                 continue
 
-    def _save_definitions_locked(self) -> None:
+    def _persist_workflow_locked(self, wf: WorkflowDefinition) -> None:
+        if self._storage is not None:
+            self._storage.upsert_workflow(asdict(wf))
+            return
         self._data_dir.mkdir(parents=True, exist_ok=True)
-        payload = [asdict(wf) for wf in self._workflows.values()]
+        payload = [asdict(item) for item in self._workflows.values()]
         self._store_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
+    def _persist_run(self, run: WorkflowRunRecord) -> None:
+        if self._storage is None:
+            return
+        self._storage.upsert_workflow_run(
+            {
+                "run_id": run.run_id,
+                "workflow_id": run.workflow_id,
+                "workflow_name": run.workflow_name,
+                "status": run.status,
+                "trigger_reason": run.trigger_reason,
+                "total_pages": run.total_pages,
+                "completed_pages": run.completed_pages,
+                "failed_pages": run.failed_pages,
+                "destination_type": run.destination_type,
+                "archive_format": run.archive_format,
+                "archive_path": run.archive_path,
+                "error": run.error,
+                "logs": list(run.logs),
+                "pages": [asdict(p) for p in run.pages],
+                "created_at": run.created_at,
+                "updated_at": run.updated_at,
+            }
         )
 
     def capabilities(self) -> dict[str, Any]:
@@ -341,6 +540,7 @@ class WorkflowManager:
             "allow_commands": self._allow_commands,
             "sources": SOURCE_CAPABILITIES,
             "destinations": DESTINATION_CAPABILITIES,
+            "triggers": TRIGGER_CAPABILITIES,
         }
 
     def list_workflows(self) -> list[WorkflowDefinition]:
@@ -358,18 +558,29 @@ class WorkflowManager:
         normalized = validate_workflow_payload(
             payload, data_dir=self._data_dir, allow_commands=self._allow_commands
         )
-        now = _utc_now_iso()
+        now = _utc_now()
+        now_iso = now.isoformat()
         with self._lock:
             wf_id = (workflow_id or str(payload.get("workflow_id") or "")).strip() or uuid.uuid4().hex[:12]
             existing = self._workflows.get(wf_id)
+            next_run = _compute_next_run_iso(
+                normalized["trigger_type"],
+                normalized["trigger_config"],
+                enabled=normalized["enabled"],
+                now=now,
+            )
             wf = WorkflowDefinition(
                 workflow_id=wf_id,
-                created_at=existing.created_at if existing else now,
-                updated_at=now,
+                last_run_at=existing.last_run_at if existing else None,
+                next_run_at=next_run,
+                created_at=existing.created_at if existing else now_iso,
+                updated_at=now_iso,
                 **normalized,
             )
             self._workflows[wf_id] = wf
-            self._save_definitions_locked()
+            self._persist_workflow_locked(wf)
+            if wf.enabled and wf.trigger_type != "manual":
+                self._ensure_scheduler_locked()
             return replace(wf)
 
     def delete_workflow(self, workflow_id: str) -> bool:
@@ -377,7 +588,14 @@ class WorkflowManager:
             if workflow_id not in self._workflows:
                 return False
             del self._workflows[workflow_id]
-            self._save_definitions_locked()
+            if self._storage is not None:
+                self._storage.delete_workflow(workflow_id)
+            else:
+                self._data_dir.mkdir(parents=True, exist_ok=True)
+                self._store_path.write_text(
+                    json.dumps([asdict(item) for item in self._workflows.values()], indent=2),
+                    encoding="utf-8",
+                )
             return True
 
     def _ensure_worker_locked(self) -> None:
@@ -390,7 +608,90 @@ class WorkflowManager:
             )
             self._worker.start()
 
+    def _ensure_scheduler_locked(self) -> None:
+        if self._scheduler_thread is None or not self._scheduler_thread.is_alive():
+            self._scheduler_stop.clear()
+            self._scheduler_thread = threading.Thread(
+                target=self._scheduler_loop,
+                name="scanflow-workflow-scheduler",
+                daemon=True,
+            )
+            self._scheduler_thread.start()
+
+    def start_scheduler(self) -> None:
+        """Start the background workflow scheduler if any automated workflow exists."""
+        with self._lock:
+            if any(wf.enabled and wf.trigger_type != "manual" for wf in self._workflows.values()):
+                self._ensure_scheduler_locked()
+
+    def _scheduler_loop(self) -> None:
+        while not self._scheduler_stop.wait(self._scheduler_poll_seconds):
+            self.tick_scheduler()
+
+    def tick_scheduler(self, now: datetime | None = None) -> list[str]:
+        """Evaluate due scheduled/watcher workflows and enqueue runs as needed."""
+        ref = now or _utc_now()
+        triggered_runs: list[str] = []
+        with self._lock:
+            due = []
+            for wf in self._workflows.values():
+                if not wf.enabled or wf.trigger_type == "manual":
+                    continue
+                if wf.next_run_at is None:
+                    wf.next_run_at = _compute_next_run_iso(
+                        wf.trigger_type, wf.trigger_config, enabled=True, now=ref
+                    )
+                    self._persist_workflow_locked(wf)
+                    continue
+                try:
+                    due_dt = datetime.fromisoformat(wf.next_run_at)
+                except ValueError:
+                    due_dt = ref
+                if ref >= due_dt:
+                    due.append(wf)
+
+        for wf in due:
+            try:
+                if wf.trigger_type == "watch":
+                    # Only enqueue a run if unseen/updated files actually exist.
+                    unseen = self._discover_unseen_watch_files(wf)
+                    with self._lock:
+                        cur = self._workflows.get(wf.workflow_id)
+                        if cur is not None:
+                            cur.next_run_at = _compute_next_run_iso(
+                                cur.trigger_type, cur.trigger_config, enabled=cur.enabled, now=ref
+                            )
+                            self._persist_workflow_locked(cur)
+                    if not unseen:
+                        continue
+                run = self.submit_run(wf.workflow_id, trigger_reason=wf.trigger_type)
+                triggered_runs.append(run.run_id)
+            except Exception:
+                continue
+        return triggered_runs
+
+    def _discover_unseen_watch_files(self, wf: WorkflowDefinition) -> list[Path]:
+        folder = resolve_safe_workflow_path(
+            str(wf.source_config.get("path") or ""), self._data_dir, create=False
+        )
+        if not folder.is_dir():
+            return []
+        seen = self._storage.get_seen_files(wf.workflow_id) if self._storage is not None else {}
+        files = sorted(
+            (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTENSIONS),
+            key=lambda p: _natural_sort_key(p.name),
+        )
+        fresh: list[Path] = []
+        for path in files:
+            st = path.stat()
+            prev = seen.get(path.name)
+            if prev is None or prev != (int(st.st_mtime_ns), int(st.st_size)):
+                fresh.append(path)
+        return fresh
+
     def _prune_expired_runs_locked(self, now_mono: float) -> None:
+        if self._storage is not None:
+            return
         expired = [
             run_id
             for run_id, run in self._runs.items()
@@ -400,9 +701,10 @@ class WorkflowManager:
         for run_id in expired:
             del self._runs[run_id]
 
-    def submit_run(self, workflow_id: str) -> WorkflowRunRecord:
+    def submit_run(self, workflow_id: str, *, trigger_reason: str = "manual") -> WorkflowRunRecord:
+        now = _utc_now()
         now_mono = time.monotonic()
-        now_iso = _utc_now_iso()
+        now_iso = now.isoformat()
         with self._lock:
             self._prune_expired_runs_locked(now_mono)
             wf = self._workflows.get(workflow_id)
@@ -411,6 +713,13 @@ class WorkflowManager:
             active = sum(1 for run in self._runs.values() if run.status in {"queued", "running"})
             if active >= self._max_queued_runs:
                 raise JobQueueFullError("workflow run queue is full")
+
+            wf.last_run_at = now_iso
+            wf.next_run_at = _compute_next_run_iso(
+                wf.trigger_type, wf.trigger_config, enabled=wf.enabled, now=now
+            )
+            self._persist_workflow_locked(wf)
+
             run_id = uuid.uuid4().hex
             fmt = str(wf.destination_config.get("format") or "zip")
             record = WorkflowRunRecord(
@@ -418,6 +727,7 @@ class WorkflowManager:
                 workflow_id=wf.workflow_id,
                 workflow_name=wf.name,
                 status="queued",
+                trigger_reason=trigger_reason,
                 total_pages=0,
                 completed_pages=0,
                 failed_pages=0,
@@ -427,9 +737,12 @@ class WorkflowManager:
                 created_monotonic=now_mono,
                 updated_monotonic=now_mono,
                 archive_format=fmt if fmt in {"zip", "cbz"} else "zip",
-                logs=[f"[{now_iso}] Queued workflow '{wf.name}' ({wf.source_type} -> {wf.destination_type})"],
+                logs=[
+                    f"[{now_iso}] Queued workflow '{wf.name}' ({trigger_reason}: {wf.source_type} -> {wf.destination_type})"
+                ],
             )
             self._runs[run_id] = record
+            self._persist_run(record)
             self._ensure_worker_locked()
             self._queue.put(run_id)
             return self._snapshot_run(record, include_bytes=False)
@@ -438,7 +751,7 @@ class WorkflowManager:
         now_mono = time.monotonic()
         with self._lock:
             self._prune_expired_runs_locked(now_mono)
-            runs = sorted(self._runs.values(), key=lambda r: r.created_monotonic, reverse=True)
+            runs = sorted(self._runs.values(), key=lambda r: r.created_at, reverse=True)
             return [self._snapshot_run(r, include_bytes=False) for r in runs]
 
     def get_run(self, run_id: str, *, include_bytes: bool = False) -> WorkflowRunRecord | None:
@@ -446,7 +759,14 @@ class WorkflowManager:
         with self._lock:
             self._prune_expired_runs_locked(now_mono)
             run = self._runs.get(run_id)
-            return self._snapshot_run(run, include_bytes=include_bytes) if run is not None else None
+            if run is None:
+                return None
+            snap = self._snapshot_run(run, include_bytes=include_bytes)
+        if include_bytes and snap.archive_bytes is None and snap.archive_path:
+            arc_file = Path(snap.archive_path)
+            if arc_file.is_file():
+                snap.archive_bytes = arc_file.read_bytes()
+        return snap
 
     def cancel_or_delete_run(self, run_id: str) -> WorkflowRunRecord | None:
         now_mono = time.monotonic()
@@ -458,12 +778,20 @@ class WorkflowManager:
             if run.status in _FINISHED_STATUSES:
                 snap = self._snapshot_run(run, include_bytes=False)
                 del self._runs[run_id]
+                if self._storage is not None:
+                    self._storage.delete_workflow_run(run_id)
+                if snap.archive_path:
+                    try:
+                        Path(snap.archive_path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 return snap
             run.status = "cancelled"
             run.archive_bytes = None
             run.updated_at = _utc_now_iso()
             run.updated_monotonic = now_mono
             run.logs.append(f"[{run.updated_at}] Run cancelled by user")
+            self._persist_run(run)
             return self._snapshot_run(run, include_bytes=False)
 
     @staticmethod
@@ -483,55 +811,139 @@ class WorkflowManager:
                 run.logs.append(f"[{now}] {message}")
                 run.updated_at = now
                 run.updated_monotonic = time.monotonic()
+                self._persist_run(run)
 
-    def _collect_inputs(self, wf: WorkflowDefinition) -> list[tuple[str, str]]:
-        """Return ``(kind, value)`` pairs where kind is ``'file'`` or ``'url'``."""
+    def _run_source_script(
+        self, wf: WorkflowDefinition, work_dir: Path
+    ) -> tuple[list[tuple[str, str]], str]:
+        if not self._allow_commands:
+            raise ValueError("script/command hooks are disabled (WORKFLOW_ALLOW_COMMANDS=false)")
+
+        script_body = str(wf.source_config.get("script") or "").strip()
+        cmd_str = str(wf.source_config.get("command") or "").strip()
+        interpreter = str(wf.source_config.get("interpreter") or "python").strip().lower()
+        timeout = float(wf.source_config.get("timeout_seconds") or 30.0)
+
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["WORKFLOW_ID"] = wf.workflow_id
+        env["WORKFLOW_DATA_DIR"] = str(self._data_dir.resolve())
+        env["WORKFLOW_WORK_DIR"] = str(work_dir.resolve())
+
+        if script_body:
+            scripts_dir = self._data_dir / "scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            ext = ".py" if interpreter == "python" else ".sh"
+            script_path = scripts_dir / f"{wf.workflow_id}{ext}"
+            script_path.write_text(script_body, encoding="utf-8")
+            argv = [sys.executable if interpreter == "python" else "bash", str(script_path)]
+        else:
+            argv = shlex.split(cmd_str)
+
+        proc = subprocess.run(
+            argv,
+            cwd=str(self._data_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            raise RuntimeError(f"source script exited {proc.returncode}: {stderr[:400]}")
+
         items: list[tuple[str, str]] = []
-        if wf.source_type == "local_dir":
-            folder = resolve_safe_workflow_path(
-                str(wf.source_config.get("path") or ""), self._data_dir, create=False
-            )
-            if not folder.is_dir():
-                raise ValueError(f"source directory does not exist: {folder}")
-            files = sorted(
-                (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTENSIONS),
+        seen_values: set[str] = set()
+        for raw_line in stdout.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(("http://", "https://")):
+                if line not in seen_values:
+                    items.append(("url", line))
+                    seen_values.add(line)
+            else:
+                safe_path = resolve_safe_workflow_path(line, self._data_dir, create=False)
+                key = str(safe_path)
+                if key not in seen_values:
+                    items.append(("file", key))
+                    seen_values.add(key)
+
+        # Also pick up any image files dropped directly into $WORKFLOW_WORK_DIR.
+        if work_dir.is_dir():
+            for path in sorted(
+                (p for p in work_dir.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTENSIONS),
                 key=lambda p: _natural_sort_key(p.name),
-            )
+            ):
+                key = str(path.resolve())
+                if key not in seen_values:
+                    items.append(("file", key))
+                    seen_values.add(key)
+
+        return items, stdout
+
+    def test_source(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Dry-run source discovery for a workflow payload without running translation."""
+        normalized = validate_workflow_payload(
+            payload, data_dir=self._data_dir, allow_commands=self._allow_commands
+        )
+        temp_wf = WorkflowDefinition(
+            workflow_id=(str(payload.get("workflow_id") or "").strip() or "preview"),
+            **normalized,
+        )
+        work_dir = self._data_dir / "_scratch" / f"preview_{uuid.uuid4().hex[:8]}"
+        try:
+            items, stdout = self._collect_inputs(temp_wf, work_dir=work_dir, only_unseen=False)
+            return {
+                "count": len(items),
+                "items": [{"kind": kind, "value": value} for kind, value in items],
+                "stdout": stdout[:2000],
+            }
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _collect_inputs(
+        self,
+        wf: WorkflowDefinition,
+        *,
+        work_dir: Path,
+        only_unseen: bool,
+    ) -> tuple[list[tuple[str, str]], str]:
+        items: list[tuple[str, str]] = []
+        stdout = ""
+        if wf.source_type == "local_dir":
+            if only_unseen:
+                files = self._discover_unseen_watch_files(wf)
+            else:
+                folder = resolve_safe_workflow_path(
+                    str(wf.source_config.get("path") or ""), self._data_dir, create=False
+                )
+                if not folder.is_dir():
+                    raise ValueError(f"source directory does not exist: {folder}")
+                files = sorted(
+                    (
+                        p
+                        for p in folder.iterdir()
+                        if p.is_file() and p.suffix.lower() in _IMAGE_EXTENSIONS
+                    ),
+                    key=lambda p: _natural_sort_key(p.name),
+                )
             items = [("file", str(p)) for p in files]
         elif wf.source_type == "url_list":
             items = [("url", str(u)) for u in (wf.source_config.get("urls") or [])]
         elif wf.source_type == "command":
-            if not self._allow_commands:
-                raise ValueError("command source hooks are disabled (WORKFLOW_ALLOW_COMMANDS=false)")
-            cmd_str = str(wf.source_config.get("command") or "").strip()
-            timeout = float(wf.source_config.get("timeout_seconds") or 30.0)
-            self._data_dir.mkdir(parents=True, exist_ok=True)
-            proc = subprocess.run(
-                shlex.split(cmd_str),
-                cwd=str(self._data_dir),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-            if proc.returncode != 0:
-                stderr = (proc.stderr or "").strip()[:300]
-                raise RuntimeError(f"source command exited {proc.returncode}: {stderr}")
-            for raw_line in (proc.stdout or "").splitlines():
-                line = raw_line.strip()
-                if not line:
-                    continue
-                if line.startswith(("http://", "https://")):
-                    items.append(("url", line))
-                else:
-                    safe_path = resolve_safe_workflow_path(line, self._data_dir, create=False)
-                    items.append(("file", str(safe_path)))
+            items, stdout = self._run_source_script(wf, work_dir)
 
         if not items:
             raise ValueError("workflow source produced 0 input pages")
         if len(items) > self._max_batch_pages:
-            raise ValueError(f"workflow source returned {len(items)} pages (limit {self._max_batch_pages})")
-        return items
+            raise ValueError(
+                f"workflow source returned {len(items)} pages (limit {self._max_batch_pages})"
+            )
+        return items, stdout
 
     def _fetch_page_bytes(self, kind: str, value: str) -> tuple[str, bytes]:
         if kind == "file":
@@ -620,14 +1032,20 @@ class WorkflowManager:
             if wf is None:
                 run.status = "failed"
                 run.error = "workflow definition was deleted"
+                self._persist_run(run)
                 return
             wf = replace(wf)
             run.status = "running"
             run.updated_at = _utc_now_iso()
             run.updated_monotonic = time.monotonic()
+            self._persist_run(run)
 
+        work_dir = self._data_dir / "_scratch" / run_id
         try:
-            inputs = self._collect_inputs(wf)
+            only_unseen = run.trigger_reason == "watch" and wf.source_type == "local_dir"
+            inputs, script_stdout = self._collect_inputs(
+                wf, work_dir=work_dir, only_unseen=only_unseen
+            )
         except Exception as exc:
             self._log(run_id, f"Source discovery failed: {exc}")
             with self._lock:
@@ -637,11 +1055,14 @@ class WorkflowManager:
                     run.error = str(exc)
                     run.updated_at = _utc_now_iso()
                     run.updated_monotonic = time.monotonic()
+                    self._persist_run(run)
+            shutil.rmtree(work_dir, ignore_errors=True)
             return
 
         with self._lock:
             run = self._runs.get(run_id)
             if run is None or run.status == "cancelled":
+                shutil.rmtree(work_dir, ignore_errors=True)
                 return
             run.total_pages = len(inputs)
             run.pages = [
@@ -651,6 +1072,9 @@ class WorkflowManager:
                 )
                 for idx, (_, val) in enumerate(inputs)
             ]
+            self._persist_run(run)
+        if script_stdout:
+            self._log(run_id, f"Script stdout: {script_stdout[:300]}")
         self._log(run_id, f"Discovered {len(inputs)} input page(s)")
 
         pipe_cfg = wf.pipeline_config
@@ -659,81 +1083,98 @@ class WorkflowManager:
         manifest_pages: list[dict[str, Any]] = []
         aborted = False
 
-        for idx, (kind, value) in enumerate(inputs):
-            with self._lock:
-                run = self._runs.get(run_id)
-                if run is None or run.status == "cancelled":
-                    return
-                if aborted:
-                    run.pages[idx].status = "skipped"
-                    continue
-                run.pages[idx].status = "running"
-
-            try:
-                src_name, page_bytes = self._fetch_page_bytes(kind, value)
-                out_name = _sanitize_filename(src_name, f"page_{idx + 1:03d}")
-                req = TranslationRequest(
-                    page_bytes=page_bytes,
-                    target_lang=pipe_cfg["target_lang"],
-                    source_lang=pipe_cfg.get("source_lang"),
-                    extra_context=pipe_cfg.get("extra_context"),
-                    ocr_retry=pipe_cfg.get("ocr_retry"),
-                    allow_v2_languages=True,
-                    glossary=pipe_cfg.get("glossary"),
-                    inpaint_model=pipe_cfg.get("inpaint_model"),
-                    font_family=pipe_cfg.get("font_family"),
-                )
-                with self._pipeline_lock:
-                    result = self._pipeline.translate(req)
-
-                meta = {
-                    "filename": out_name,
-                    "source": value,
-                    "status": "completed",
-                    "detected_source_lang": result.detected_source_lang,
-                    "text_block_count": result.text_block_count,
-                }
-                dest_ref = self._deliver_page(
-                    wf, run_id, out_name, result.png_bytes, meta, archive_entries
-                )
-                meta["destination_ref"] = dest_ref
-                manifest_pages.append(meta)
-
+        try:
+            for idx, (kind, value) in enumerate(inputs):
                 with self._lock:
                     run = self._runs.get(run_id)
                     if run is None or run.status == "cancelled":
                         return
-                    run.pages[idx].filename = out_name
-                    run.pages[idx].status = "completed"
-                    run.pages[idx].detected_source_lang = result.detected_source_lang
-                    run.pages[idx].text_block_count = result.text_block_count
-                    run.pages[idx].destination_ref = dest_ref
-                    run.completed_pages += 1
-                self._log(
-                    run_id,
-                    f"[{idx + 1}/{len(inputs)}] {out_name} -> {dest_ref} "
-                    f"({result.text_block_count} blocks, lang={result.detected_source_lang or 'auto'})",
-                )
-            except (InvalidPageError, TranslationPipelineError, Exception) as exc:
-                err_msg = str(exc) or type(exc).__name__
-                manifest_pages.append({"source": value, "status": "failed", "error": err_msg})
-                with self._lock:
-                    run = self._runs.get(run_id)
-                    if run is None or run.status == "cancelled":
-                        return
-                    run.pages[idx].status = "failed"
-                    run.pages[idx].error = err_msg
-                    run.failed_pages += 1
-                    if fail_fast:
-                        aborted = True
-                self._log(run_id, f"[{idx + 1}/{len(inputs)}] FAILED {value}: {err_msg}")
+                    if aborted:
+                        run.pages[idx].status = "skipped"
+                        self._persist_run(run)
+                        continue
+                    run.pages[idx].status = "running"
+                    self._persist_run(run)
+
+                try:
+                    src_name, page_bytes = self._fetch_page_bytes(kind, value)
+                    out_name = _sanitize_filename(src_name, f"page_{idx + 1:03d}")
+                    req = TranslationRequest(
+                        page_bytes=page_bytes,
+                        target_lang=pipe_cfg["target_lang"],
+                        source_lang=pipe_cfg.get("source_lang"),
+                        extra_context=pipe_cfg.get("extra_context"),
+                        ocr_retry=pipe_cfg.get("ocr_retry"),
+                        allow_v2_languages=True,
+                        glossary=pipe_cfg.get("glossary"),
+                        inpaint_model=pipe_cfg.get("inpaint_model"),
+                        font_family=pipe_cfg.get("font_family"),
+                    )
+                    with self._pipeline_lock:
+                        result = self._pipeline.translate(req)
+
+                    meta = {
+                        "filename": out_name,
+                        "source": value,
+                        "status": "completed",
+                        "detected_source_lang": result.detected_source_lang,
+                        "text_block_count": result.text_block_count,
+                    }
+                    dest_ref = self._deliver_page(
+                        wf, run_id, out_name, result.png_bytes, meta, archive_entries
+                    )
+                    meta["destination_ref"] = dest_ref
+                    manifest_pages.append(meta)
+
+                    if kind == "file" and self._storage is not None and wf.source_type == "local_dir":
+                        p = Path(value)
+                        if p.is_file():
+                            st = p.stat()
+                            self._storage.mark_seen_file(
+                                wf.workflow_id, p.name, int(st.st_mtime_ns), int(st.st_size)
+                            )
+
+                    with self._lock:
+                        run = self._runs.get(run_id)
+                        if run is None or run.status == "cancelled":
+                            return
+                        run.pages[idx].filename = out_name
+                        run.pages[idx].status = "completed"
+                        run.pages[idx].detected_source_lang = result.detected_source_lang
+                        run.pages[idx].text_block_count = result.text_block_count
+                        run.pages[idx].destination_ref = dest_ref
+                        run.completed_pages += 1
+                        self._persist_run(run)
+                    self._log(
+                        run_id,
+                        f"[{idx + 1}/{len(inputs)}] {out_name} -> {dest_ref} "
+                        f"({result.text_block_count} blocks, lang={result.detected_source_lang or 'auto'})",
+                    )
+                except (InvalidPageError, TranslationPipelineError, Exception) as exc:
+                    err_msg = str(exc) or type(exc).__name__
+                    manifest_pages.append({"source": value, "status": "failed", "error": err_msg})
+                    with self._lock:
+                        run = self._runs.get(run_id)
+                        if run is None or run.status == "cancelled":
+                            return
+                        run.pages[idx].status = "failed"
+                        run.pages[idx].error = err_msg
+                        run.failed_pages += 1
+                        if fail_fast:
+                            aborted = True
+                        self._persist_run(run)
+                    self._log(run_id, f"[{idx + 1}/{len(inputs)}] FAILED {value}: {err_msg}")
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
         archive_bytes: bytes | None = None
+        archive_path: str | None = None
         manifest_bytes = json.dumps(
             {
                 "run_id": run_id,
                 "workflow_id": wf.workflow_id,
                 "workflow_name": wf.name,
+                "trigger_reason": run.trigger_reason,
                 "pages": manifest_pages,
             },
             indent=2,
@@ -741,6 +1182,8 @@ class WorkflowManager:
         ).encode("utf-8")
 
         if wf.destination_type == "archive" and archive_entries:
+            from io import BytesIO
+
             buf = BytesIO()
             with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
                 seen_names: set[str] = set()
@@ -754,6 +1197,13 @@ class WorkflowManager:
                     zf.writestr(unique, data)
                 zf.writestr("manifest.json", manifest_bytes)
             archive_bytes = buf.getvalue()
+            if self._storage is not None:
+                arc_dir = self._data_dir / "archives"
+                arc_dir.mkdir(parents=True, exist_ok=True)
+                ext = run.archive_format or "zip"
+                arc_file = arc_dir / f"{run_id}.{ext}"
+                arc_file.write_bytes(archive_bytes)
+                archive_path = str(arc_file)
         elif wf.destination_type == "local_dir":
             try:
                 out_dir = resolve_safe_workflow_path(
@@ -768,6 +1218,7 @@ class WorkflowManager:
             if run is None or run.status == "cancelled":
                 return
             run.archive_bytes = archive_bytes
+            run.archive_path = archive_path
             if run.completed_pages == 0:
                 run.status = "failed"
                 run.error = "all pages in workflow failed"
@@ -781,8 +1232,12 @@ class WorkflowManager:
                 f"[{run.updated_at}] Finished with status={run.status} "
                 f"({run.completed_pages}/{run.total_pages} succeeded)"
             )
+            self._persist_run(run)
 
     def shutdown(self, timeout: float = 2.0) -> None:
+        self._scheduler_stop.set()
+        if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
+            self._scheduler_thread.join(timeout=timeout)
         with self._lock:
             worker = self._worker
             if worker is None or self._stopping:
@@ -790,6 +1245,3 @@ class WorkflowManager:
             self._stopping = True
             self._queue.put(None)
         worker.join(timeout=timeout)
-
-
-_ = os  # keep os available if needed

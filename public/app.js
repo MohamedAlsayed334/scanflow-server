@@ -4,6 +4,7 @@ import {
   PANEL_KEY,
   PANEL_TITLES,
   SIDEBAR_COLLAPSE_KEY,
+  SIDEBAR_ENDPOINTS_KEY,
   authFetch,
   copyText,
   escapeHtml,
@@ -18,11 +19,13 @@ import {
   renderEndpointList,
   renderSidebarRoutes,
   sendExplorerRequest,
+  setAllEndpointsExpanded,
   useEndpointInRunner,
 } from "./js/endpoints.js";
+import { refreshFonts, wireFontEvents } from "./js/fonts.js";
 import { populateSnippets, renderIntegration } from "./js/integration.js";
 import { refreshQueue, setQueueAutoRefresh, wireQueueEvents } from "./js/queue.js";
-import { renderSettings, wireSettingsEvents } from "./js/settings.js";
+import { refreshTokensAndSettings, wireSettingsEvents } from "./js/settings.js";
 import { populateStudioControls, wireStudioEvents } from "./js/studio.js";
 import { refreshWorkflows, wireWorkflowEvents } from "./js/workflows.js";
 
@@ -33,6 +36,16 @@ function panelFromUrlOrStorage() {
   }
   const saved = localStorage.getItem(PANEL_KEY);
   return saved && PANEL_TITLES[saved] ? saved : "overview";
+}
+
+function setSidebarRoutesOpen(open) {
+  const routes = $("sidebar-routes");
+  const toggle = $("sidebar-endpoints-toggle");
+  if (!routes || !toggle) return;
+  routes.classList.toggle("collapsed", !open);
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.textContent = open ? "▾" : "▸";
+  localStorage.setItem(SIDEBAR_ENDPOINTS_KEY, String(open));
 }
 
 function renderOverviewRoutes() {
@@ -79,7 +92,7 @@ function renderLoginMode() {
     input.placeholder = "Enter your admin password…";
     input.required = true;
     hint.textContent =
-      "ADMIN_PASSWORD is configured. This password only unlocks the console; API requests use API_TOKEN.";
+      "ADMIN_PASSWORD is configured. This password only unlocks the console; API requests use saved tokens or API_TOKEN.";
   } else if (mode === "api_token") {
     label.innerHTML = "API token <code>API_TOKEN</code> (fallback login)";
     input.placeholder = "Enter your API token…";
@@ -201,6 +214,15 @@ function switchPanel(name, options = {}) {
   if (panel === "workflows") {
     refreshWorkflows();
   }
+  if (panel === "fonts") {
+    refreshFonts();
+  }
+  if (panel === "settings") {
+    refreshTokensAndSettings();
+  }
+  if (panel === "studio") {
+    populateStudioControls();
+  }
   if (!options.silent) window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -215,11 +237,13 @@ function showApp() {
 
   const collapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "true";
   $("sidebar")?.classList.toggle("collapsed", collapsed);
+  const endpointsOpen = localStorage.getItem(SIDEBAR_ENDPOINTS_KEY) === "true";
+  setSidebarRoutesOpen(endpointsOpen);
 
   populateStudioControls();
   populateSnippets();
   renderOverview(renderOverviewRoutes);
-  renderSettings();
+  refreshTokensAndSettings();
   renderIntegration();
   switchPanel(state.panel, { silent: true, skipHistory: true });
   refreshDiagnostics(() => renderOverview(renderOverviewRoutes));
@@ -271,6 +295,16 @@ $("sidebar-collapse-btn")?.addEventListener("click", () => {
   sidebar.classList.toggle("collapsed", next);
   localStorage.setItem(SIDEBAR_COLLAPSE_KEY, String(next));
 });
+
+$("sidebar-endpoints-toggle")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const routes = $("sidebar-routes");
+  const next = routes?.classList.contains("collapsed");
+  setSidebarRoutesOpen(Boolean(next));
+});
+
+$("endpoints-expand-all")?.addEventListener("click", () => setAllEndpointsExpanded(true));
+$("endpoints-collapse-all")?.addEventListener("click", () => setAllEndpointsExpanded(false));
 
 $("menu-btn")?.addEventListener("click", () => {
   $("sidebar").classList.toggle("open");
@@ -334,6 +368,7 @@ document.addEventListener("click", async (event) => {
 wireStudioEvents();
 wireQueueEvents();
 wireWorkflowEvents();
+wireFontEvents();
 wireSettingsEvents();
 
 init();

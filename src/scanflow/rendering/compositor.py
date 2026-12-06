@@ -11,6 +11,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
@@ -19,7 +20,7 @@ from PySide6.QtCore import Qt, QThread
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 
-from .fonts import DEFAULT_FONTS_BY_TARGET, resolve_font_family
+from .fonts import DEFAULT_FONTS_BY_TARGET, register_custom_fonts, resolve_font_family
 from .render import (
     get_best_render_area,
     is_vertical_block,
@@ -51,6 +52,17 @@ _PREFERRED_FONTS = DEFAULT_FONTS_BY_TARGET
 # Internal test hook: isolated vertical-CJK layout tests force ``zh`` without
 # adding it to the public request API.  Never set this from request handling.
 _forced_layout_target: ContextVar[str | None] = ContextVar("forced_layout_target", default=None)
+_custom_fonts_model_dir: ContextVar[str | None] = ContextVar("custom_fonts_model_dir", default=None)
+
+
+@contextmanager
+def use_custom_fonts_model_dir(model_dir: Path | None):
+    """Propagate a custom ``model_dir`` to Qt main-thread / subprocess rendering."""
+    token = _custom_fonts_model_dir.set(str(model_dir) if model_dir is not None else None)
+    try:
+        yield
+    finally:
+        _custom_fonts_model_dir.reset(token)
 
 
 @dataclass(frozen=True)
@@ -335,6 +347,7 @@ def _render_translation_via_worker(
         "shape": list(page.shape),
         "blocks": [serialize_block(block) for block in text_blocks],
         "forced_layout_target": _forced_layout_target.get(),
+        "custom_fonts_model_dir": _custom_fonts_model_dir.get(),
         "kwargs": {
             "target_lang": target_lang,
             "allow_v2_targets": allow_v2_targets,
@@ -398,6 +411,9 @@ def _render_translation_in_process(
         Qt.LayoutDirection.RightToLeft if layout_code == "ar" else Qt.LayoutDirection.LeftToRight
     )
     _ensure_qapplication()
+    custom_dir = _custom_fonts_model_dir.get()
+    if custom_dir:
+        register_custom_fonts(Path(custom_dir))
     font_family = _font_family_for_target(layout_code, font_family, auto_install=auto_install_fonts)
 
     page = _validate_page(page)

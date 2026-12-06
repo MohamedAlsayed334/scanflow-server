@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import io
 import logging
 import os
 import threading
@@ -13,6 +14,7 @@ from queue import Empty, Queue
 from typing import Any, Protocol
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 from ..config import Config
 from ..detection.factory import DetectionEngineFactory
@@ -23,7 +25,8 @@ from ..ocr.processor import OCRProcessor
 from ..rendering.compositor import RenderedPage, render_translation
 from ..translation import Translator, load_translator
 from ..utils.textblock import TextBlock
-from .inpainting_stage import erase_original_text, release_cached_inpainters
+from .inpainting_stage import TEXT_MASK_PADDING, erase_original_text, release_cached_inpainters
+from ..utils.image_utils import generate_mask
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,16 @@ class RequestTimeoutError(TranslationPipelineError):
 
 
 @dataclass(frozen=True)
+class DebugArtifacts:
+    """Optional intermediate pipeline visuals captured for Studio inspection."""
+
+    boxes_png: bytes
+    mask_png: bytes
+    cleaned_png: bytes
+    blocks: tuple[dict[str, Any], ...]
+
+
+@dataclass(frozen=True)
 class TranslationRequest:
     """One Page submitted for translation."""
 
@@ -65,6 +78,7 @@ class TranslationRequest:
     glossary: Mapping[str, str] | None = None
     inpaint_model: str | None = None
     font_family: str | None = None
+    capture_debug_layers: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +90,7 @@ class TranslationResult:
     text_block_count: int
     inpaint_model: str = ""
     font_family: str = ""
+    debug_artifacts: DebugArtifacts | None = None
 
 
 class PreparePageStage(Protocol):
@@ -260,6 +275,69 @@ def release_renderer_resources() -> None:
     # QApplication is shared across requests; only per-render resources are closed.
 
 
+def _encode_rgb_png(rgb: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(np.asarray(rgb, dtype=np.uint8), mode="RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _build_boxes_overlay_png(page_rgb: np.ndarray, text_blocks: Sequence[TextBlock]) -> bytes:
+    img = Image.fromarray(np.asarray(page_rgb, dtype=np.uint8), mode="RGB")
+    draw = ImageDraw.Draw(img)
+    for idx, block in enumerate(text_blocks):
+        bubble = getattr(block, "bubble_xyxy", None)
+        if bubble is not None and len(bubble) >= 4:
+            bx1, by1, bx2, by2 = (int(round(float(v))) for v in bubble[:4])
+            draw.rectangle([bx1, by1, bx2, by2], outline=(55, 214, 122), width=3)
+        tx1, ty1, tx2, ty2 = (int(round(float(v))) for v in block.xyxy[:4])
+        draw.rectangle([tx1, ty1, tx2, ty2], outline=(109, 140, 255), width=3)
+        draw.rectangle([tx1, max(0, ty1 - 18), tx1 + 26, ty1], fill=(109, 140, 255))
+        draw.text((tx1 + 4, max(0, ty1 - 16)), str(idx + 1), fill=(255, 255, 255))
+    return _encode_rgb_png(np.asarray(img))
+
+
+def _build_mask_overlay_png(
+    page_rgb: np.ndarray, text_blocks: Sequence[TextBlock]
+) -> bytes:
+    mask_blocks = [
+        b
+        for b in text_blocks
+        if getattr(b, "text", None)
+        and b.text.strip()
+        and getattr(b, "translation", None)
+        and b.translation.strip()
+    ]
+    mask = generate_mask(page_rgb, mask_blocks, default_padding=TEXT_MASK_PADDING)
+    overlay = (page_rgb.astype(np.float32) * 0.45).astype(np.uint8)
+    mask_bool = mask > 0
+    overlay[mask_bool] = np.array([255, 64, 160], dtype=np.uint8)
+    return _encode_rgb_png(overlay)
+
+
+def _summarize_debug_blocks(text_blocks: Sequence[TextBlock]) -> tuple[dict[str, Any], ...]:
+    items: list[dict[str, Any]] = []
+    for idx, block in enumerate(text_blocks):
+        bubble = getattr(block, "bubble_xyxy", None)
+        fc = getattr(block, "font_color", None)
+        items.append(
+            {
+                "index": idx + 1,
+                "text_class": getattr(block, "text_class", "text_free"),
+                "xyxy": [int(round(float(v))) for v in block.xyxy[:4]],
+                "bubble_xyxy": (
+                    [int(round(float(v))) for v in bubble[:4]]
+                    if bubble is not None and len(bubble) >= 4
+                    else None
+                ),
+                "font_color": [int(v) for v in fc[:3]] if fc else None,
+                "ocr_text": getattr(block, "text", "") or "",
+                "translation": getattr(block, "translation", "") or "",
+                "ocr_confidence": getattr(block, "ocr_confidence", None),
+            }
+        )
+    return tuple(items)
+
+
 def _safe_release(name: str, release: Callable[[], None]) -> None:
     """Call a release hook without letting a stub or engine failure abort a request."""
     try:
@@ -432,12 +510,21 @@ class TranslationPipeline:
             **render_extra,
         )
         self._check_cancelled(cancelled)
+        debug_artifacts = None
+        if request.capture_debug_layers:
+            debug_artifacts = DebugArtifacts(
+                boxes_png=_build_boxes_overlay_png(prepared.page, prepared.text_blocks),
+                mask_png=_build_mask_overlay_png(prepared.page, prepared.text_blocks),
+                cleaned_png=_encode_rgb_png(cleaned_page),
+                blocks=_summarize_debug_blocks(prepared.text_blocks),
+            )
         return TranslationResult(
             png_bytes=rendered_page.png_bytes,
             detected_source_lang=prepared.detected_source_lang,
             text_block_count=rendered_page.text_block_count,
             inpaint_model=chosen_inpaint_model,
             font_family=getattr(rendered_page, "font_family", "") or (request.font_family or ""),
+            debug_artifacts=debug_artifacts,
         )
 
     def translate(self, request: TranslationRequest) -> TranslationResult:

@@ -4,6 +4,10 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 models/
+data/
+*.db
+*.db-wal
+*.db-shm
 .env
 .env.*
 !.env.example

@@ -100,7 +100,11 @@ def deserialize_block(data: dict[str, Any]) -> TextBlock:
 
 
 def _handle_request(header: dict[str, Any], payload: bytes) -> tuple[dict[str, Any], bytes]:
-    from scanflow.rendering.compositor import _forced_layout_target, _render_translation_in_process
+    from scanflow.rendering.compositor import (
+        _custom_fonts_model_dir,
+        _forced_layout_target,
+        _render_translation_in_process,
+    )
 
     height, width, channels = (int(v) for v in header["shape"])
     page_rgb = np.frombuffer(payload, dtype=np.uint8).reshape((height, width, channels)).copy()
@@ -109,9 +113,13 @@ def _handle_request(header: dict[str, Any], payload: bytes) -> tuple[dict[str, A
 
     forced_target = header.get("forced_layout_target")
     token = _forced_layout_target.set(forced_target) if forced_target else None
+    custom_dir = header.get("custom_fonts_model_dir")
+    custom_token = _custom_fonts_model_dir.set(custom_dir) if custom_dir else None
     try:
         rendered = _render_translation_in_process(page_rgb, blocks, **kwargs)
     finally:
+        if custom_token is not None:
+            _custom_fonts_model_dir.reset(custom_token)
         if token is not None:
             _forced_layout_target.reset(token)
 

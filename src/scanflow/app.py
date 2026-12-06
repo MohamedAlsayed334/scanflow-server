@@ -3,7 +3,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from io import BytesIO
 import json
 from pathlib import Path
@@ -43,7 +44,13 @@ from .pipeline.translation_pipeline import (
     TranslationPipelineError,
     TranslationRequest,
 )
-from .rendering.fonts import list_font_presets
+from .rendering.fonts import (
+    delete_custom_font_file,
+    install_custom_font_bytes,
+    list_font_presets,
+    render_font_preview_png,
+)
+from .storage import Storage
 from .translation import load_translator
 from .workflows import WorkflowDefinition, WorkflowManager, WorkflowRunRecord
 
@@ -153,6 +160,24 @@ class WorkflowUpsertRequest(BaseModel):
     destination_type: str = "archive"
     destination_config: dict[str, object] = {}
     pipeline_config: dict[str, object] = {}
+    trigger_type: str = "manual"
+    trigger_config: dict[str, object] = {}
+    enabled: bool = True
+
+
+class TokenCreateRequest(BaseModel):
+    """Create a named API token persisted in SQLite."""
+
+    name: str = "API Token"
+
+
+class RuntimeSettingsUpdateRequest(BaseModel):
+    """Live pipeline defaults persisted in SQLite."""
+
+    default_inpaint_model: str | None = None
+    auto_text_color: bool | None = None
+    ocr_retry_enabled: bool | None = None
+    default_fonts_by_lang: dict[str, str] | None = None
 
 
 def _provider_is_configured(config: Config) -> bool:
@@ -312,9 +337,20 @@ def create_app(
     job_manager: JobManager | None = None,
     batch_manager: BatchManager | None = None,
     workflow_manager: WorkflowManager | None = None,
+    storage: Storage | None = None,
 ) -> FastAPI:
     """Build the FastAPI application and its Page translation endpoints."""
     settings = config or Config.from_env()
+    active_storage = storage or Storage(settings.db_path)
+    saved_runtime = active_storage.get_settings()
+    effective_inpaint = saved_runtime.get("default_inpaint_model") or settings.inpaint_model
+    if effective_inpaint in SUPPORTED_INPAINT_MODELS:
+        settings = replace(settings, inpaint_model=effective_inpaint)
+    if "auto_text_color" in saved_runtime:
+        settings = replace(settings, auto_text_color=bool(saved_runtime["auto_text_color"]))
+    if "ocr_retry_enabled" in saved_runtime:
+        settings = replace(settings, ocr_retry_enabled=bool(saved_runtime["ocr_retry_enabled"]))
+
     active_pipeline = pipeline or TranslationPipeline(settings)
     pipeline_lock = threading.Lock()
     active_jobs = job_manager or JobManager(
@@ -322,12 +358,14 @@ def create_app(
         max_queued_jobs=settings.max_queued_jobs,
         job_ttl_seconds=settings.job_ttl_seconds,
         pipeline_lock=pipeline_lock,
+        storage=active_storage,
     )
     active_batches = batch_manager or BatchManager(
         active_pipeline,
         max_queued_batches=settings.max_queued_jobs,
         batch_ttl_seconds=settings.job_ttl_seconds,
         pipeline_lock=pipeline_lock,
+        storage=active_storage,
     )
     active_workflows = workflow_manager or WorkflowManager(
         active_pipeline,
@@ -339,6 +377,7 @@ def create_app(
         run_ttl_seconds=settings.job_ttl_seconds,
         pipeline_lock=pipeline_lock,
         validate_page_fn=_valid_page_upload,
+        storage=active_storage,
     )
     bearer_scheme = HTTPBearer(auto_error=False)
     api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -414,12 +453,41 @@ def create_app(
         scheme = forwarded.split(",")[0].strip().lower() or request.url.scheme
         return scheme == "https"
 
+    def _api_token_required() -> bool:
+        return settings.api_token is not None or active_storage.has_api_tokens()
+
+    def _is_valid_api_token(candidate: str) -> bool:
+        if settings.api_token is not None and _secrets_match(candidate, settings.api_token):
+            return True
+        return active_storage.verify_api_token(candidate)
+
+    def _apply_runtime_defaults(req: TranslationRequest) -> TranslationRequest:
+        saved = active_storage.get_settings()
+        default_fonts = saved.get("default_fonts_by_lang") or {}
+        inpaint = req.inpaint_model or saved.get("default_inpaint_model") or settings.inpaint_model
+        ocr_retry = (
+            req.ocr_retry
+            if req.ocr_retry is not None
+            else saved.get("ocr_retry_enabled", settings.ocr_retry_enabled)
+        )
+        font_family = req.font_family
+        if (not font_family or font_family.lower() == "auto") and isinstance(default_fonts, dict):
+            lang_default = str(default_fonts.get(req.target_lang) or "").strip()
+            if lang_default:
+                font_family = lang_default
+        return replace(
+            req,
+            inpaint_model=inpaint,
+            ocr_retry=ocr_retry,
+            font_family=font_family,
+        )
+
     def _admin_login_response(request: Request) -> JSONResponse:
         response = JSONResponse(
             {
                 "authenticated": True,
                 "login_mode": _admin_login_mode(),
-                "api_token_required": settings.api_token is not None,
+                "api_token_required": _api_token_required(),
             }
         )
         response.set_cookie(
@@ -441,23 +509,36 @@ def create_app(
     ) -> None:
         if _admin_session_is_valid(request):
             return
-        if settings.api_token is None:
+        if not _api_token_required():
             return
         provided = None
         if credentials is not None and credentials.scheme.lower() == "bearer":
             provided = credentials.credentials
         if provided is None and api_key is not None:
             provided = api_key
-        if provided is None or not _secrets_match(provided, settings.api_token):
+        if provided is None or not _is_valid_api_token(provided):
             raise HTTPException(
                 status_code=401,
                 detail="invalid or missing API token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        active_workflows.start_scheduler()
+        try:
+            yield
+        finally:
+            active_workflows.shutdown()
+            active_jobs.shutdown()
+            active_batches.shutdown()
+            if storage is None:
+                active_storage.close()
+
     app = FastAPI(
         title="scanflow-server",
         version="0.1.0",
+        lifespan=_lifespan,
         description=(
             "Translate the Text blocks on a comic Page and render the result as "
             "a PNG. The API is synchronous: upload one Page, receive the "
@@ -470,6 +551,7 @@ def create_app(
     app.state.job_manager = active_jobs
     app.state.batch_manager = active_batches
     app.state.workflow_manager = active_workflows
+    app.state.storage = active_storage
 
     @app.post("/admin/login", include_in_schema=False)
     def admin_login(payload: AdminLoginRequest, request: Request) -> JSONResponse:
@@ -491,7 +573,7 @@ def create_app(
             "authenticated": _admin_session_is_valid(request),
             "login_mode": _admin_login_mode(),
             "admin_auth_required": admin_login_expected is not None,
-            "api_token_required": settings.api_token is not None,
+            "api_token_required": _api_token_required(),
             "session_ttl_seconds": settings.admin_session_ttl_seconds,
         }
 
@@ -510,8 +592,77 @@ def create_app(
         payload: AdminTokenVerifyRequest,
         _: None = Depends(_require_admin_session),
     ) -> JSONResponse:
-        valid = settings.api_token is None or _secrets_match(payload.token, settings.api_token)
+        valid = not _api_token_required() or _is_valid_api_token(payload.token)
         return JSONResponse({"valid": valid}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/admin/tokens", include_in_schema=False)
+    def admin_list_tokens(_: None = Depends(_require_admin_session)) -> JSONResponse:
+        return JSONResponse(
+            {
+                "env_token_configured": settings.api_token is not None,
+                "tokens": active_storage.list_api_tokens(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/admin/tokens", status_code=201, include_in_schema=False)
+    def admin_create_token(
+        payload: TokenCreateRequest,
+        _: None = Depends(_require_admin_session),
+    ) -> JSONResponse:
+        created = active_storage.create_api_token(payload.name)
+        return JSONResponse(created, status_code=201, headers={"Cache-Control": "no-store"})
+
+    @app.delete("/admin/tokens/{token_id}", include_in_schema=False)
+    def admin_delete_token(
+        token_id: str,
+        _: None = Depends(_require_admin_session),
+    ) -> dict[str, object]:
+        if not active_storage.delete_api_token(token_id):
+            raise HTTPException(status_code=404, detail="token not found")
+        return {"id": token_id, "deleted": True}
+
+    @app.get("/admin/settings", include_in_schema=False)
+    def admin_get_settings(_: None = Depends(_require_admin_session)) -> dict[str, object]:
+        saved = active_storage.get_settings()
+        return {
+            "default_inpaint_model": saved.get("default_inpaint_model", settings.inpaint_model),
+            "auto_text_color": saved.get("auto_text_color", settings.auto_text_color),
+            "ocr_retry_enabled": saved.get("ocr_retry_enabled", settings.ocr_retry_enabled),
+            "default_fonts_by_lang": saved.get("default_fonts_by_lang", {}),
+        }
+
+    @app.put("/admin/settings", include_in_schema=False)
+    def admin_update_settings(
+        payload: RuntimeSettingsUpdateRequest,
+        _: None = Depends(_require_admin_session),
+    ) -> dict[str, object]:
+        patch: dict[str, object] = {}
+        if payload.default_inpaint_model is not None:
+            model = payload.default_inpaint_model.strip().lower()
+            if model not in SUPPORTED_INPAINT_MODELS:
+                raise HTTPException(status_code=400, detail="invalid default_inpaint_model")
+            patch["default_inpaint_model"] = model
+        if payload.auto_text_color is not None:
+            patch["auto_text_color"] = bool(payload.auto_text_color)
+        if payload.ocr_retry_enabled is not None:
+            patch["ocr_retry_enabled"] = bool(payload.ocr_retry_enabled)
+        if payload.default_fonts_by_lang is not None:
+            cleaned_fonts = {
+                str(k).strip(): str(v).strip()
+                for k, v in payload.default_fonts_by_lang.items()
+                if str(k).strip() and str(v).strip()
+            }
+            patch["default_fonts_by_lang"] = cleaned_fonts
+
+        saved = active_storage.update_settings(patch)
+        active_pipeline.config = replace(
+            active_pipeline.config,
+            inpaint_model=saved.get("default_inpaint_model", settings.inpaint_model),
+            auto_text_color=saved.get("auto_text_color", settings.auto_text_color),
+            ocr_retry_enabled=saved.get("ocr_retry_enabled", settings.ocr_retry_enabled),
+        )
+        return admin_get_settings(None)
 
     if settings.cors_allow_origins:
         app.add_middleware(
@@ -547,27 +698,31 @@ def create_app(
         summary="Report server capabilities, models, languages, and font presets",
     )
     def server_info() -> dict[str, object]:
+        saved = active_storage.get_settings()
         return {
             "version": "0.1.0",
-            "auth_required": settings.api_token is not None,
-            "api_token_required": settings.api_token is not None,
+            "auth_required": _api_token_required(),
+            "api_token_required": _api_token_required(),
             "admin_auth_required": admin_login_expected is not None,
             "admin_login_mode": _admin_login_mode(),
             "admin_session_ttl_seconds": settings.admin_session_ttl_seconds,
             "provider": settings.translator_provider,
-            "default_inpaint_model": settings.inpaint_model,
+            "default_inpaint_model": saved.get("default_inpaint_model", settings.inpaint_model),
             "inpaint_models": sorted(SUPPORTED_INPAINT_MODELS),
             "v1_source_languages": sorted(SUPPORTED_SOURCE_LANGS),
             "v1_target_languages": sorted(SUPPORTED_TARGET_LANGS),
             "v2_source_languages": sorted(V2_SUPPORTED_SOURCE_LANGS),
             "v2_target_languages": sorted(V2_SUPPORTED_TARGET_LANGS),
             "auto_install_fonts": settings.auto_install_fonts,
-            "auto_text_color": settings.auto_text_color,
+            "auto_text_color": saved.get("auto_text_color", settings.auto_text_color),
+            "ocr_retry_enabled": saved.get("ocr_retry_enabled", settings.ocr_retry_enabled),
+            "default_fonts_by_lang": saved.get("default_fonts_by_lang", {}),
             "keep_models_loaded": settings.keep_models_loaded,
             "ort_intra_op_threads": settings.ort_intra_op_threads,
             "workflow_data_dir": str(settings.workflow_data_dir),
             "workflow_allow_commands": settings.workflow_allow_commands,
             "font_presets": list_font_presets(),
+            "custom_fonts": active_storage.list_custom_fonts(),
             "cors_allow_origins": list(settings.cors_allow_origins),
             "max_upload_bytes": settings.max_upload_bytes,
             "max_batch_pages": settings.max_batch_pages,
@@ -581,7 +736,7 @@ def create_app(
         responses={401: {"description": "Missing or invalid API token."}},
     )
     def verify_auth(_: None = Depends(_require_api_token)) -> dict[str, bool]:
-        return {"authenticated": True, "auth_required": settings.api_token is not None}
+        return {"authenticated": True, "auth_required": _api_token_required()}
 
     @app.get(
         "/health",
@@ -658,14 +813,16 @@ def create_app(
             description="Optional Qt font family (or 'auto') used when rendering translated text.",
         ),
     ) -> Response:
-        request = await _parse_translation_request(
-            file=file,
-            target_lang=target_lang,
-            source_lang=source_lang,
-            extra_context=extra_context,
-            max_upload_bytes=settings.max_upload_bytes,
-            inpaint_model=inpaint_model,
-            font_family=font_family,
+        request = _apply_runtime_defaults(
+            await _parse_translation_request(
+                file=file,
+                target_lang=target_lang,
+                source_lang=source_lang,
+                extra_context=extra_context,
+                max_upload_bytes=settings.max_upload_bytes,
+                inpaint_model=inpaint_model,
+                font_family=font_family,
+            )
         )
         try:
             result = active_pipeline.translate(request)
@@ -730,17 +887,19 @@ def create_app(
             description="Optional Qt font family (or 'auto') used when rendering translated text.",
         ),
     ) -> JobSubmittedResponse:
-        request = await _parse_translation_request(
-            file=file,
-            target_lang=target_lang,
-            source_lang=source_lang,
-            extra_context=extra_context,
-            max_upload_bytes=settings.max_upload_bytes,
-            allow_v2_languages=True,
-            ocr_retry=ocr_retry,
-            glossary_raw=glossary,
-            inpaint_model=inpaint_model,
-            font_family=font_family,
+        request = _apply_runtime_defaults(
+            await _parse_translation_request(
+                file=file,
+                target_lang=target_lang,
+                source_lang=source_lang,
+                extra_context=extra_context,
+                max_upload_bytes=settings.max_upload_bytes,
+                allow_v2_languages=True,
+                ocr_retry=ocr_retry,
+                glossary_raw=glossary,
+                inpaint_model=inpaint_model,
+                font_family=font_family,
+            )
         )
         try:
             job = active_jobs.submit(request)
@@ -940,6 +1099,16 @@ def create_app(
                 filename = item.filename or f"page_{idx + 1:03d}.png"
                 pages.append(BatchPageInput(filename=filename, page_bytes=data))
 
+        resolved_defaults = _apply_runtime_defaults(
+            TranslationRequest(
+                page_bytes=b"",
+                target_lang=target_lang,
+                source_lang=source_lang,
+                ocr_retry=ocr_retry,
+                inpaint_model=clean_inpaint,
+                font_family=clean_font,
+            )
+        )
         try:
             batch = active_batches.submit(
                 pages,
@@ -948,11 +1117,11 @@ def create_app(
                 extra_context=extra_context or None,
                 fail_fast=fail_fast,
                 output_format=output_format,  # type: ignore[arg-type]
-                ocr_retry=ocr_retry,
+                ocr_retry=resolved_defaults.ocr_retry,
                 allow_v2_languages=True,
                 glossary=parsed_glossary,
-                inpaint_model=clean_inpaint,
-                font_family=clean_font,
+                inpaint_model=resolved_defaults.inpaint_model,
+                font_family=resolved_defaults.font_family,
             )
         except JobQueueFullError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -1074,6 +1243,11 @@ def create_app(
             "destination_type": wf.destination_type,
             "destination_config": wf.destination_config,
             "pipeline_config": wf.pipeline_config,
+            "trigger_type": wf.trigger_type,
+            "trigger_config": wf.trigger_config,
+            "enabled": wf.enabled,
+            "last_run_at": wf.last_run_at,
+            "next_run_at": wf.next_run_at,
             "created_at": wf.created_at,
             "updated_at": wf.updated_at,
         }
@@ -1089,6 +1263,7 @@ def create_app(
             "workflow_id": run.workflow_id,
             "workflow_name": run.workflow_name,
             "status": run.status,
+            "trigger_reason": run.trigger_reason,
             "total_pages": run.total_pages,
             "completed_pages": run.completed_pages,
             "failed_pages": run.failed_pages,
@@ -1113,9 +1288,145 @@ def create_app(
             "result_url": f"/v2/workflows/runs/{run.run_id}/result" if has_archive else None,
         }
 
+    @app.get("/v2/fonts", summary="List built-in preset fonts and uploaded custom fonts")
+    def list_fonts(_: None = Depends(_require_api_token)) -> dict[str, object]:
+        saved = active_storage.get_settings()
+        return {
+            "presets": list_font_presets(),
+            "custom": active_storage.list_custom_fonts(),
+            "defaults": saved.get("default_fonts_by_lang", {}),
+        }
+
+    @app.post("/v2/fonts/upload", status_code=201, summary="Upload a custom .ttf or .otf font")
+    async def upload_font(
+        _: None = Depends(_require_api_token),
+        file: UploadFile | None = File(default=None, description=".ttf or .otf font file"),
+        scripts: str = Form(default="ar,en", description="Comma-separated script/language tags"),
+    ) -> dict[str, object]:
+        if file is None:
+            raise HTTPException(status_code=400, detail="font file is required")
+        data = await file.read(25 * 1024 * 1024 + 1)
+        try:
+            family, saved_filename = install_custom_font_bytes(
+                file.filename or "font.ttf",
+                data,
+                model_dir=settings.model_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        parsed_scripts = [s.strip().lower() for s in scripts.split(",") if s.strip()] or ["ar", "en"]
+        return active_storage.add_custom_font(
+            family=family,
+            filename=saved_filename,
+            scripts=parsed_scripts,
+        )
+
+    @app.delete("/v2/fonts/{font_id}", summary="Delete an uploaded custom font")
+    def delete_font(font_id: str, _: None = Depends(_require_api_token)) -> dict[str, object]:
+        removed = active_storage.delete_custom_font(font_id)
+        if removed is None:
+            raise HTTPException(status_code=404, detail="font not found")
+        delete_custom_font_file(removed["filename"], model_dir=settings.model_dir)
+        return {"id": font_id, "deleted": True}
+
+    @app.get("/v2/fonts/preview", response_class=Response, summary="Render a font preview PNG")
+    def preview_font(
+        family: str = "",
+        target_lang: str = "ar",
+        text: str = "",
+        _: None = Depends(_require_api_token),
+    ) -> Response:
+        try:
+            png = render_font_preview_png(
+                family,
+                text,
+                target_lang=target_lang,
+                model_dir=settings.model_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return Response(content=png, media_type="image/png")
+
+    @app.post(
+        "/v2/debug/inspect",
+        summary="Translate a Page and return intermediate detection, mask, and clean layers",
+    )
+    async def inspect_translation_layers(
+        _: None = Depends(_require_api_token),
+        file: UploadFile | None = File(default=None),
+        target_lang: str | None = Form(default=None),
+        source_lang: str | None = Form(default=None),
+        extra_context: str | None = Form(default=None),
+        ocr_retry: bool | None = Form(default=None),
+        glossary: str | None = Form(default=None),
+        inpaint_model: str | None = Form(default=None),
+        font_family: str | None = Form(default=None),
+    ) -> dict[str, object]:
+        request = _apply_runtime_defaults(
+            await _parse_translation_request(
+                file=file,
+                target_lang=target_lang,
+                source_lang=source_lang,
+                extra_context=extra_context,
+                max_upload_bytes=settings.max_upload_bytes,
+                allow_v2_languages=True,
+                ocr_retry=ocr_retry,
+                glossary_raw=glossary,
+                inpaint_model=inpaint_model,
+                font_family=font_family,
+            )
+        )
+        request = replace(request, capture_debug_layers=True)
+        try:
+            with pipeline_lock:
+                result = active_pipeline.translate(request)
+        except InvalidPageError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TranslationPipelineError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        def _b64_png(data: bytes) -> str:
+            return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+        dbg = result.debug_artifacts
+        return {
+            "detected_source_lang": result.detected_source_lang,
+            "text_block_count": result.text_block_count,
+            "inpaint_model": result.inpaint_model,
+            "font_family": result.font_family,
+            "final_png": _b64_png(result.png_bytes),
+            "boxes_png": _b64_png(dbg.boxes_png) if dbg else None,
+            "mask_png": _b64_png(dbg.mask_png) if dbg else None,
+            "cleaned_png": _b64_png(dbg.cleaned_png) if dbg else None,
+            "blocks": list(dbg.blocks) if dbg else [],
+        }
+
     @app.get("/v2/workflows/capabilities", summary="List supported workflow sources and destinations")
     def workflow_capabilities(_: None = Depends(_require_api_token)) -> dict[str, object]:
         return active_workflows.capabilities()
+
+    @app.post("/v2/workflows/test-source", summary="Dry-run workflow source discovery")
+    def test_workflow_source(
+        payload: WorkflowUpsertRequest,
+        _: None = Depends(_require_api_token),
+    ) -> dict[str, object]:
+        try:
+            return active_workflows.test_source(payload.model_dump())
+        except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v2/workflows/{workflow_id}/toggle", summary="Enable or disable a workflow schedule")
+    def toggle_workflow(
+        workflow_id: str,
+        _: None = Depends(_require_api_token),
+    ) -> dict[str, object]:
+        existing = active_workflows.get_workflow(workflow_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="workflow not found")
+        payload = _workflow_dict(existing)
+        payload["enabled"] = not existing.enabled
+        updated = active_workflows.upsert_workflow(payload, workflow_id=workflow_id)
+        return _workflow_dict(updated)
 
     @app.get("/v2/workflows", summary="List saved workflows and recent runs")
     def list_workflows(_: None = Depends(_require_api_token)) -> dict[str, object]:

@@ -8,7 +8,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from .detection.page_detection import InvalidPageError
 from .pipeline.translation_pipeline import (
@@ -16,6 +16,9 @@ from .pipeline.translation_pipeline import (
     TranslationPipelineError,
     TranslationRequest,
 )
+
+if TYPE_CHECKING:
+    from .storage import Storage
 
 JobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 _FINISHED_STATUSES = frozenset({"completed", "failed", "cancelled"})
@@ -59,11 +62,13 @@ class JobManager:
         max_queued_jobs: int = 32,
         job_ttl_seconds: float = 3600.0,
         pipeline_lock: threading.Lock | None = None,
+        storage: "Storage | None" = None,
     ) -> None:
         self._pipeline = pipeline
         self._max_queued_jobs = max(1, int(max_queued_jobs))
         self._job_ttl_seconds = max(0.0, float(job_ttl_seconds))
         self._pipeline_lock = pipeline_lock or threading.Lock()
+        self._storage = storage
         self._lock = threading.Lock()
         self._jobs: dict[str, JobRecord] = {}
         self._queue: queue.Queue[tuple[str, TranslationRequest] | None] = queue.Queue()
@@ -131,6 +136,8 @@ class JobManager:
                         job.font_family = result.font_family
                         job.updated_at = _utc_now_iso()
                         job.updated_monotonic = time.monotonic()
+                        snap = replace(job, png_bytes=None)
+                    self._persist_job(snap)
             finally:
                 self._queue.task_done()
 
@@ -146,6 +153,26 @@ class JobManager:
             job.png_bytes = None
             job.updated_at = _utc_now_iso()
             job.updated_monotonic = time.monotonic()
+            snap = replace(job, png_bytes=None)
+        self._persist_job(snap)
+
+    def _persist_job(self, job: JobRecord) -> None:
+        if self._storage is None:
+            return
+        self._storage.upsert_job_history(
+            {
+                "job_id": job.job_id,
+                "status": job.status,
+                "stage": job.stage,
+                "detected_source_lang": job.detected_source_lang,
+                "text_block_count": job.text_block_count,
+                "inpaint_model": job.inpaint_model,
+                "font_family": job.font_family,
+                "error": job.error,
+                "created_at": job.created_at,
+                "updated_at": job.updated_at,
+            }
+        )
 
     def submit(self, request: TranslationRequest) -> JobRecord:
         """Validate queue capacity, enqueue one Page translation job, and return it."""
@@ -170,7 +197,9 @@ class JobManager:
             self._jobs[job_id] = record
             self._ensure_worker_locked()
             self._queue.put((job_id, request))
-            return replace(record)
+            snap = replace(record)
+        self._persist_job(snap)
+        return snap
 
     def get(self, job_id: str) -> JobRecord | None:
         """Return a snapshot of the job if present and unexpired."""
@@ -181,16 +210,31 @@ class JobManager:
             return replace(job) if job is not None else None
 
     def list_jobs(self) -> list[JobRecord]:
-        """Return snapshots of all unexpired jobs ordered newest-first."""
+        """Return snapshots of active in-memory jobs plus persisted history."""
         now_mono = time.monotonic()
         with self._lock:
             self._prune_expired_locked(now_mono)
-            jobs = sorted(
-                self._jobs.values(),
-                key=lambda item: item.created_monotonic,
-                reverse=True,
-            )
-            return [replace(job, png_bytes=None) for job in jobs]
+            by_id: dict[str, JobRecord] = {}
+            if self._storage is not None:
+                for row in self._storage.list_job_history():
+                    by_id[row["job_id"]] = JobRecord(
+                        job_id=row["job_id"],
+                        status=row["status"],
+                        stage=row["stage"],
+                        created_at=row["created_at"],
+                        updated_at=row["updated_at"],
+                        created_monotonic=0.0,
+                        updated_monotonic=0.0,
+                        error=row.get("error"),
+                        detected_source_lang=row.get("detected_source_lang"),
+                        text_block_count=row.get("text_block_count"),
+                        inpaint_model=row.get("inpaint_model"),
+                        font_family=row.get("font_family"),
+                        png_bytes=None,
+                    )
+            for job_id, job in self._jobs.items():
+                by_id[job_id] = replace(job, png_bytes=None)
+            return sorted(by_id.values(), key=lambda item: item.created_at, reverse=True)
 
     def cancel_or_delete(self, job_id: str) -> JobRecord | None:
         """Cancel a queued/running job or remove a finished job record."""
@@ -199,17 +243,23 @@ class JobManager:
             self._prune_expired_locked(now_mono)
             job = self._jobs.get(job_id)
             if job is None:
+                if self._storage is not None:
+                    self._storage.delete_job_history(job_id)
                 return None
             if job.status in _FINISHED_STATUSES:
                 snapshot = replace(job)
                 del self._jobs[job_id]
+                if self._storage is not None:
+                    self._storage.delete_job_history(job_id)
                 return snapshot
             job.status = "cancelled"
             job.stage = "cancelled"
             job.png_bytes = None
             job.updated_at = _utc_now_iso()
             job.updated_monotonic = now_mono
-            return replace(job)
+            snap = replace(job)
+        self._persist_job(snap)
+        return snap
 
     def shutdown(self, timeout: float = 2.0) -> None:
         """Stop the background worker thread if it has been started."""

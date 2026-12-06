@@ -1,16 +1,18 @@
 export const PANEL_KEY = "scanflow_admin_panel";
 export const SIDEBAR_COLLAPSE_KEY = "scanflow_sidebar_collapsed";
+export const SIDEBAR_ENDPOINTS_KEY = "scanflow_sidebar_endpoints_open";
 
 export const PANEL_TITLES = {
-  overview: "Overview",
+  overview: "Dashboard",
   studio: "Translation Studio",
-  queue: "Queue & Batches",
-  workflows: "Workflows & Script Runner",
+  queue: "Queue & History",
+  workflows: "Workflows & Scheduler",
+  fonts: "Fonts Manager",
   endpoints: "Endpoints",
   integration: "Frontend Integration",
   docs: "API Docs",
   diagnostics: "Diagnostics",
-  settings: "Auth & Token",
+  settings: "Settings & Tokens",
 };
 
 export const state = {
@@ -20,6 +22,7 @@ export const state = {
   panel: "overview",
   beforeUrl: null,
   resultUrl: null,
+  debugData: null,
   apiToken: undefined,
   toastTimer: null,
   onUnauthorized: null,
@@ -63,7 +66,13 @@ export function formatTime(isoString) {
   if (!isoString) return "—";
   const dt = new Date(isoString);
   if (Number.isNaN(dt.getTime())) return String(isoString);
-  return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return dt.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 export function statusPillClass(status) {
