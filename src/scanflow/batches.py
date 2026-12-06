@@ -440,6 +440,21 @@ class BatchManager:
             batch = self._batches.get(batch_id)
             return self._snapshot(batch) if batch is not None else None
 
+    def list_batches(self) -> list[BatchRecord]:
+        """Return snapshots of all unexpired batches ordered newest-first."""
+        now_mono = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            batches = sorted(
+                self._batches.values(),
+                key=lambda item: item.created_monotonic,
+                reverse=True,
+            )
+            return [
+                replace(batch, pages=[replace(p) for p in batch.pages], archive_bytes=None)
+                for batch in batches
+            ]
+
     def cancel_or_delete(self, batch_id: str) -> BatchRecord | None:
         """Cancel a queued/running batch or delete a finished batch record."""
         now_mono = time.monotonic()

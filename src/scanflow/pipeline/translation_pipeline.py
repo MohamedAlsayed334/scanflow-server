@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from ..ocr.processor import OCRProcessor
 from ..rendering.compositor import RenderedPage, render_translation
 from ..translation import Translator, load_translator
 from ..utils.textblock import TextBlock
-from .inpainting_stage import erase_original_text
+from .inpainting_stage import erase_original_text, release_cached_inpainters
 
 logger = logging.getLogger(__name__)
 
@@ -118,14 +119,43 @@ class RenderStage(Protocol):
     ) -> RenderedPage: ...
 
 
+_SCRIPT_DETECTOR_LOCK = threading.Lock()
+_CACHED_SCRIPT_DETECTOR: ScriptDetector | None = None
+
+
+def _get_cached_script_detector() -> ScriptDetector:
+    global _CACHED_SCRIPT_DETECTOR
+    with _SCRIPT_DETECTOR_LOCK:
+        if _CACHED_SCRIPT_DETECTOR is None:
+            _CACHED_SCRIPT_DETECTOR = ScriptDetector()
+        return _CACHED_SCRIPT_DETECTOR
+
+
+def _release_cached_script_detector() -> None:
+    global _CACHED_SCRIPT_DETECTOR
+    with _SCRIPT_DETECTOR_LOCK:
+        detector = _CACHED_SCRIPT_DETECTOR
+        _CACHED_SCRIPT_DETECTOR = None
+    if detector is not None:
+        detector.close()
+
+
 def _default_prepare_page(
     page_bytes: bytes,
     *,
     source_lang: str | None,
     max_upload_bytes: int,
     allow_v2_languages: bool = False,
+    keep_models_loaded: bool = False,
 ) -> PreparedPage:
-    script_detector = ScriptDetector() if source_lang is None else None
+    script_detector: ScriptDetector | None = None
+    owns_detector = False
+    if source_lang is None:
+        if keep_models_loaded:
+            script_detector = _get_cached_script_detector()
+        else:
+            script_detector = ScriptDetector()
+            owns_detector = True
     try:
         return prepare_page(
             page_bytes,
@@ -135,7 +165,7 @@ def _default_prepare_page(
             allow_v2_languages=allow_v2_languages,
         )
     finally:
-        if script_detector is not None:
+        if owns_detector and script_detector is not None:
             script_detector.close()
 
 
@@ -213,9 +243,11 @@ def _default_translate(
 
 
 def release_models() -> None:
-    """Final safety net: unload any cached detection/OCR engine left behind."""
+    """Final safety net: unload any cached detection/OCR/inpainting engine left behind."""
     for factory in (DetectionEngineFactory, OCRFactory):
         _safe_release(factory.__name__, factory.release_all)
+    _safe_release("ScriptDetector", _release_cached_script_detector)
+    _safe_release("Inpainters", release_cached_inpainters)
 
 
 def release_inpainter_resources() -> None:
@@ -267,6 +299,8 @@ class TranslationPipeline:
     ) -> None:
         self.config = config
         self.stages = stages or PipelineStages.for_config(config)
+        if config.ort_intra_op_threads > 0:
+            os.environ["ORT_INTRA_OP_THREADS"] = str(config.ort_intra_op_threads)
 
     @staticmethod
     def _check_cancelled(cancelled: threading.Event) -> None:
@@ -286,14 +320,18 @@ class TranslationPipeline:
         try:
             return stage(*args, **kwargs)
         finally:
-            _safe_release(name, release)
+            if not self.config.keep_models_loaded:
+                _safe_release(name, release)
 
     def _run_stages(
         self, request: TranslationRequest, cancelled: threading.Event
     ) -> TranslationResult:
         prepare_extra = _filter_supported_kwargs(
             self.stages.prepare_page,
-            {"allow_v2_languages": request.allow_v2_languages},
+            {
+                "allow_v2_languages": request.allow_v2_languages,
+                "keep_models_loaded": self.config.keep_models_loaded,
+            },
         )
         prepared = self._run_model_stage(
             "detection",
@@ -360,7 +398,10 @@ class TranslationPipeline:
         chosen_inpaint_model = request.inpaint_model or self.config.inpaint_model
         erase_extra = _filter_supported_kwargs(
             self.stages.erase,
-            {"inpaint_model": chosen_inpaint_model},
+            {
+                "inpaint_model": chosen_inpaint_model,
+                "keep_model_loaded": self.config.keep_models_loaded,
+            },
         )
         cleaned_page = self._run_model_stage(
             "inpainting",
@@ -377,6 +418,7 @@ class TranslationPipeline:
                 "allow_v2_targets": request.allow_v2_languages,
                 "font_family": request.font_family or "",
                 "auto_install_fonts": self.config.auto_install_fonts,
+                "auto_text_color": self.config.auto_text_color,
             },
         )
         rendered_page = self._run_model_stage(
@@ -415,7 +457,8 @@ class TranslationPipeline:
             except BaseException as exc:
                 outcome.put(("error", exc))
             finally:
-                _safe_release("Page translation", self.stages.cleanup)
+                if not self.config.keep_models_loaded:
+                    _safe_release("Page translation", self.stages.cleanup)
 
         worker = threading.Thread(target=run, name="page-translation", daemon=True)
         worker.start()

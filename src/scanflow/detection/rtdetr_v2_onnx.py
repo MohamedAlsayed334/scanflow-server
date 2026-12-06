@@ -4,7 +4,7 @@ from PIL import Image
 
 from scanflow.utils.device import get_providers
 from scanflow.utils.download import ModelDownloader, ModelID
-from scanflow.utils.onnx import make_session
+from scanflow.utils.onnx import make_session, resolve_ort_intra_op_threads
 from scanflow.utils.paths import get_model_path
 from scanflow.utils.textblock import TextBlock
 from scanflow.detection.utils.slicer import ImageSlicer
@@ -15,8 +15,8 @@ def _make_rtdetr_session_options():
     so = ort.SessionOptions()
     so.log_severity_level = 3
     # Small CPU RT-DETR runs benefit from explicit sequential execution
-    # and a modest intra-op thread count instead of ORT defaults.
-    so.intra_op_num_threads = 4
+    # and a bounded intra-op thread count instead of ORT defaults.
+    so.intra_op_num_threads = resolve_ort_intra_op_threads()
     so.inter_op_num_threads = 1
     so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL

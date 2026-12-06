@@ -222,8 +222,30 @@ def detect_content_mask_in_bbox(
     if not np.any(binary_white_text):
         binary_white_text = (gray == gray.max()).astype(np.uint8)
 
-    mask_black = _mask_from_component_stats(binary_black_text, min_area=min_area, margin=margin)
-    mask_white = _mask_from_component_stats(binary_white_text, min_area=min_area, margin=margin)
+    h, w = gray.shape[:2]
+    include_black = True
+    include_white = True
+    if h >= 6 and w >= 6:
+        border = np.concatenate([gray[0, :], gray[-1, :], gray[1:-1, 0], gray[1:-1, -1]])
+        if border.size > 0:
+            bg_med = float(np.median(border))
+            bg_p10 = float(np.percentile(border, 10))
+            bg_p90 = float(np.percentile(border, 90))
+            if bg_med >= 180.0 and bg_p10 >= 140.0:
+                include_white = False
+            elif bg_med <= 75.0 and bg_p90 <= 115.0:
+                include_black = False
+
+    mask_black = (
+        _mask_from_component_stats(binary_black_text, min_area=min_area, margin=margin)
+        if include_black
+        else np.zeros((h, w), dtype=np.uint8)
+    )
+    mask_white = (
+        _mask_from_component_stats(binary_white_text, min_area=min_area, margin=margin)
+        if include_white
+        else np.zeros((h, w), dtype=np.uint8)
+    )
     return np.where((mask_black > 0) | (mask_white > 0), 255, 0).astype(np.uint8)
 
 
@@ -256,12 +278,32 @@ def _mask_from_component_stats(
         & (w <= small_component_max_span)
         & (h <= small_component_max_span)
     )
-    border_mask = (
-        (x1 >= margin)
-        & (y1 >= margin)
-        & ((x1 + w) <= width - margin)
-        & ((y1 + h) <= height - margin)
-    )
+
+    if margin > 0:
+        touch_left = x1 < margin
+        touch_right = (x1 + w) > (width - margin)
+        touch_top = y1 < margin
+        touch_bottom = (y1 + h) > (height - margin)
+        touches_opposite = (touch_left & touch_right) | (touch_top & touch_bottom)
+        touch_count = (
+            touch_left.astype(np.int32)
+            + touch_right.astype(np.int32)
+            + touch_top.astype(np.int32)
+            + touch_bottom.astype(np.int32)
+        )
+        crop_area = height * width
+        is_border_frame = (
+            (touches_opposite & (area >= max(16, int(0.15 * crop_area))))
+            | ((touch_count >= 3) & (area >= max(16, int(0.10 * crop_area))))
+            | (
+                touches_opposite
+                & (((w >= width - 2 * margin) & (h <= 4)) | ((h >= height - 2 * margin) & (w <= 4)))
+            )
+        )
+        border_mask = ~is_border_frame
+    else:
+        border_mask = np.ones_like(area_mask, dtype=bool)
+
     keep = (area_mask | small_component_mask) & border_mask
 
     # Filter out components that are too large (likely background fills in colored narration boxes)

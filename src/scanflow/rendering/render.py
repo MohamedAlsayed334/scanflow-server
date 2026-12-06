@@ -439,6 +439,8 @@ class WrappedBlock:
     text: str
     font_size: int
     image_path: str | None = None
+    rendered_width: float = 0.0
+    rendered_height: float = 0.0
 
 
 def wrap_blocks_for_rendering(
@@ -471,7 +473,7 @@ def wrap_blocks_for_rendering(
             continue
 
         vertical = is_vertical_block(blk, trg_lng_cd)
-        translation, font_size = pyside_word_wrap(
+        translation, font_size, rendered_w, rendered_h = pyside_word_wrap(
             translation,
             font_family,
             width,
@@ -487,8 +489,11 @@ def wrap_blocks_for_rendering(
             min_font_size,
             vertical,
             is_no_space_lang(trg_lng_cd),
+            return_metrics=True,
         )
-        results.append(WrappedBlock(blk, translation, font_size, image_path))
+        results.append(
+            WrappedBlock(blk, translation, font_size, image_path, float(rendered_w), float(rendered_h))
+        )
 
     return results
 

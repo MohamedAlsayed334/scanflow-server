@@ -107,3 +107,39 @@ def test_stubbed_page_translation_returns_rendered_png_with_response_headers(
     assert all("fantasy comic" not in block.translation for block in rendered_blocks)
     assert cleanup_calls == [1]
     assert list(tmp_path.rglob("*")) == []
+
+
+def test_keep_models_loaded_skips_per_request_model_teardown(tmp_path: Path) -> None:
+    cleanup_calls: list[int] = []
+    release_calls: list[str] = []
+    page = np.full((100, 160, 3), 255, dtype=np.uint8)
+    blocks = [TextBlock(text_bbox=np.array([10, 10, 70, 40]), source_lang="en")]
+
+    config = replace(make_config(tmp_path), keep_models_loaded=True)
+    stages = PipelineStages(
+        prepare_page=lambda data, *, source_lang, max_upload_bytes: PreparedPage(
+            page=page, text_blocks=blocks, source_lang="en"
+        ),
+        recognize=lambda p, blks, *, source_lang: [setattr(b, "text", "Hello") or b for b in blks],
+        translate=lambda texts, **kw: ["مرحبا" for _ in texts],
+        erase=lambda p, blks: p,
+        render=lambda p, blks, *, target_lang: SimpleNamespace(
+            png_bytes=b"\x89PNG\r\n\x1a\nstub", text_block_count=1
+        ),
+        release_detection=lambda: release_calls.append("detection"),
+        release_ocr=lambda: release_calls.append("ocr"),
+        release_inpainter=lambda: release_calls.append("inpaint"),
+        release_renderer=lambda: release_calls.append("render"),
+        cleanup=lambda: cleanup_calls.append(1),
+    )
+    client = TestClient(create_app(config, pipeline=TranslationPipeline(config, stages=stages)))
+
+    response = client.post(
+        "/translate-image",
+        files={"file": ("page.png", encode_page(), "image/png")},
+        data={"target_lang": "ar"},
+    )
+
+    assert response.status_code == 200
+    assert release_calls == []
+    assert cleanup_calls == []

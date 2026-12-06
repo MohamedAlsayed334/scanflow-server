@@ -21,6 +21,8 @@ ENV_KEYS = (
     "API_TOKEN",
     "ADMIN_PASSWORD",
     "ADMIN_SESSION_TTL_SECONDS",
+    "KEEP_MODELS_LOADED",
+    "ORT_INTRA_OP_THREADS",
 )
 
 
@@ -122,3 +124,17 @@ def test_from_env_rejects_invalid_numeric_values(
 
     with pytest.raises(ValueError):
         Config.from_env()
+
+
+def test_from_env_reads_model_caching_and_ort_threads(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defaults = Config.from_env()
+    assert defaults.keep_models_loaded is False
+    assert defaults.ort_intra_op_threads == 0
+
+    monkeypatch.setenv("KEEP_MODELS_LOADED", "true")
+    monkeypatch.setenv("ORT_INTRA_OP_THREADS", "2")
+    configured = Config.from_env()
+    assert configured.keep_models_loaded is True
+    assert configured.ort_intra_op_threads == 2

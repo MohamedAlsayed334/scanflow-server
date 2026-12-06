@@ -7,7 +7,7 @@ import numpy as np
 from ..utils.device import get_providers
 from ..utils.download import ModelDownloader, ModelID
 from ..utils.inpainting import norm_img
-from ..utils.onnx import make_session
+from ..utils.onnx import make_session, make_session_options
 from .base import InpaintModel
 from .schema import Config
 
@@ -37,7 +37,11 @@ class LaMa(InpaintModel):
 
         ModelDownloader.get(ModelID.LAMA_ONNX)
         onnx_path = ModelDownloader.primary_path(ModelID.LAMA_ONNX)
-        self.session = make_session(onnx_path, providers=providers)
+        self.session = make_session(
+            onnx_path,
+            sess_options=make_session_options(log_severity_level=3, low_mem=False),
+            providers=providers,
+        )
 
     def close(self):
         """Release the ONNX session so no model stays resident after a stage."""

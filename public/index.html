@@ -15,10 +15,10 @@
       <div class="login-art-copy">
         <span class="eyebrow">Comic &amp; manhua translation worker</span>
         <h1>One Page in.<br />A translated Page out.</h1>
-        <p>Manage the pipeline, inspect every endpoint, and wire your frontend to the API from a single console.</p>
+        <p>Manage the pipeline, run automated workflows, inspect every endpoint, and wire your frontend to the API.</p>
         <div class="login-art-points">
           <span>Sync &amp; async jobs</span>
-          <span>Batch chapters</span>
+          <span>Script workflows</span>
           <span>CPU-only ONNX</span>
         </div>
       </div>
@@ -67,46 +67,56 @@
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-brand">
         <span class="brand-badge">SF</span>
-        <div>
+        <div class="brand-copy">
           <h1>scanflow</h1>
           <span class="muted small">Admin Studio</span>
         </div>
+        <button type="button" id="sidebar-collapse-btn" class="collapse-btn" title="Collapse sidebar" aria-label="Collapse sidebar">⇄</button>
       </div>
 
       <nav class="side-nav" aria-label="Admin sections">
         <span class="nav-label">Workspace</span>
-        <button type="button" class="nav-item active" data-panel="overview">
-          <span class="nav-icon">◈</span><span>Overview</span>
+        <button type="button" class="nav-item active" data-panel="overview" title="Overview">
+          <span class="nav-icon">◈</span><span class="nav-text">Overview</span>
         </button>
-        <button type="button" class="nav-item" data-panel="studio">
-          <span class="nav-icon">▶</span><span>Translation Studio</span>
+        <button type="button" class="nav-item" data-panel="studio" title="Translation Studio">
+          <span class="nav-icon">▶</span><span class="nav-text">Translation Studio</span>
+        </button>
+        <button type="button" class="nav-item" data-panel="queue" title="Queue &amp; Batches">
+          <span class="nav-icon">⧗</span><span class="nav-text">Queue &amp; Batches</span>
+          <span id="queue-active-badge" class="nav-badge hidden">0</span>
+        </button>
+
+        <span class="nav-label">Automation</span>
+        <button type="button" class="nav-item" data-panel="workflows" title="Workflows &amp; Script Runner">
+          <span class="nav-icon">⚡</span><span class="nav-text">Workflows</span>
         </button>
 
         <span class="nav-label">API</span>
-        <button type="button" class="nav-item" data-panel="endpoints">
-          <span class="nav-icon">⌘</span><span>Endpoints</span>
+        <button type="button" class="nav-item" data-panel="endpoints" title="Endpoints">
+          <span class="nav-icon">⌘</span><span class="nav-text">Endpoints</span>
         </button>
         <div id="sidebar-routes" class="sidebar-routes" aria-label="Quick endpoint links"></div>
-        <button type="button" class="nav-item" data-panel="integration">
-          <span class="nav-icon">⇄</span><span>Frontend Integration</span>
+        <button type="button" class="nav-item" data-panel="integration" title="Frontend Integration">
+          <span class="nav-icon">⇄</span><span class="nav-text">Integration</span>
         </button>
-        <button type="button" class="nav-item" data-panel="docs">
-          <span class="nav-icon">≡</span><span>API Docs</span>
+        <button type="button" class="nav-item" data-panel="docs" title="API Docs">
+          <span class="nav-icon">≡</span><span class="nav-text">API Docs</span>
         </button>
 
         <span class="nav-label">System</span>
-        <button type="button" class="nav-item" data-panel="diagnostics">
-          <span class="nav-icon">◎</span><span>Diagnostics</span>
+        <button type="button" class="nav-item" data-panel="diagnostics" title="Diagnostics">
+          <span class="nav-icon">◎</span><span class="nav-text">Diagnostics</span>
         </button>
-        <button type="button" class="nav-item" data-panel="settings">
-          <span class="nav-icon">⚿</span><span>Auth &amp; Token</span>
+        <button type="button" class="nav-item" data-panel="settings" title="Auth &amp; Token">
+          <span class="nav-icon">⚿</span><span class="nav-text">Auth &amp; Token</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
         <div class="sidebar-status">
           <span id="health-dot" class="status-dot"></span>
-          <span id="health-text">Checking…</span>
+          <span id="health-text" class="nav-text">Checking…</span>
         </div>
         <div class="sidebar-actions">
           <a href="/docs" target="_blank" rel="noreferrer" class="btn-secondary btn-sm link-btn">Swagger</a>
@@ -125,6 +135,7 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <span id="ov-model-cache" class="pill">—</span>
           <span id="health-pill" class="pill">Checking…</span>
           <span id="session-pill" class="pill ok">Signed in</span>
         </div>
@@ -138,13 +149,13 @@
               <span class="eyebrow">Runtime overview</span>
               <h2>Your translation worker, at a glance.</h2>
               <p class="muted">
-                Upload a Page in <strong>Translation Studio</strong>, browse every route in
-                <strong>Endpoints</strong>, or copy a ready-made client from
-                <strong>Frontend Integration</strong>.
+                Test Pages in <strong>Translation Studio</strong>, automate chapter folders or URLs in
+                <strong>Workflows</strong>, or monitor active tasks in <strong>Queue &amp; Batches</strong>.
               </p>
             </div>
             <div class="hero-actions">
               <button type="button" class="btn-primary" data-goto-panel="studio">Open Studio</button>
+              <button type="button" class="btn-secondary" data-goto-panel="workflows">Workflows</button>
               <button type="button" class="btn-secondary" data-goto-panel="endpoints">Browse API</button>
             </div>
           </div>
@@ -158,7 +169,7 @@
             <article class="stat-card">
               <span class="stat-label">Translator provider</span>
               <strong id="ov-provider">—</strong>
-              <span class="stat-foot muted">lazy-loaded per request</span>
+              <span class="stat-foot muted">REST chat-completions</span>
             </article>
             <article class="stat-card">
               <span class="stat-label">API token</span>
@@ -179,10 +190,10 @@
                 <span class="pill" id="ov-version">v0.1.0</span>
               </div>
               <ol class="steps">
-                <li><span>1</span><div><strong>Pick a mode</strong><p class="muted small">Sync for one Page, async jobs for web apps, batch for chapters.</p></div></li>
-                <li><span>2</span><div><strong>Upload a Page</strong><p class="muted small">PNG, JPEG, or WebP up to <span id="ov-max-upload">20 MiB</span>.</p></div></li>
-                <li><span>3</span><div><strong>Poll or download</strong><p class="muted small">Read <code>X-Detected-Source-Lang</code> and <code>X-Text-Block-Count</code> headers.</p></div></li>
-                <li><span>4</span><div><strong>Ship it</strong><p class="muted small">Copy a backend integration snippet and keep your API token server-side.</p></div></li>
+                <li><span>1</span><div><strong>Test in Studio</strong><p class="muted small">Compare original vs translated output with the split slider.</p></div></li>
+                <li><span>2</span><div><strong>Upload a Page or Archive</strong><p class="muted small">PNG, JPEG, WebP, or .zip/.cbz up to <span id="ov-max-upload">20 MiB</span>.</p></div></li>
+                <li><span>3</span><div><strong>Automate with Workflows</strong><p class="muted small">Pull images from folders, URLs, or scripts and push to archives, folders, or webhooks.</p></div></li>
+                <li><span>4</span><div><strong>Tune RAM vs CPU</strong><p class="muted small">Set <code>KEEP_MODELS_LOADED=true</code> on 6 GiB servers to skip per-page reload spikes.</p></div></li>
               </ol>
             </div>
 
@@ -202,7 +213,7 @@
             <div>
               <span class="eyebrow">Interactive request</span>
               <h2>Translation Studio</h2>
-              <p class="muted">Run a single Page, an async job, or a full chapter batch against this server.</p>
+              <p class="muted">Run a single Page, an async job, or a full chapter batch and inspect inpainting pixel-by-pixel.</p>
             </div>
             <span class="pill" id="studio-auth-pill">Admin session</span>
           </div>
@@ -277,7 +288,10 @@
 
               <label class="field">
                 <span id="file-label">Page image (PNG / JPEG / WebP)</span>
-                <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp" required />
+                <div id="studio-dropzone" class="dropzone">
+                  <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp" required />
+                  <span id="dropzone-hint" class="muted small">Drop a Page or archive here, or click to browse</span>
+                </div>
               </label>
 
               <label class="field">
@@ -299,11 +313,18 @@
 
             <div class="card stack">
               <div class="card-header-row">
-                <h3>Preview &amp; response</h3>
-                <a id="download-result-btn" class="btn-primary btn-sm link-btn hidden" download="translated.png">Download result</a>
+                <h3>Preview &amp; comparison</h3>
+                <div class="row-actions">
+                  <div class="segmented">
+                    <button type="button" id="preview-mode-side" class="seg-btn active">Side-by-side</button>
+                    <button type="button" id="preview-mode-split" class="seg-btn">Split slider</button>
+                  </div>
+                  <a id="download-result-btn" class="btn-primary btn-sm link-btn hidden" download="translated.png">Download</a>
+                </div>
               </div>
               <div id="result-meta" class="meta-chips hidden"></div>
-              <div class="preview-grid">
+
+              <div id="preview-side-wrap" class="preview-grid">
                 <div class="preview-box">
                   <div class="preview-title">Original input</div>
                   <img id="preview-before" class="preview-img hidden" alt="Original Page" />
@@ -315,7 +336,231 @@
                   <div id="preview-after-empty" class="preview-empty muted">Result will appear here</div>
                 </div>
               </div>
+
+              <div id="preview-split-wrap" class="split-wrap hidden">
+                <div class="split-stage">
+                  <img id="split-before-img" class="split-img" alt="Original comparison" />
+                  <div id="split-after-layer" class="split-after-layer">
+                    <img id="split-after-img" class="split-img" alt="Translated comparison" />
+                  </div>
+                  <div id="split-handle" class="split-handle" aria-hidden="true"></div>
+                </div>
+                <input id="split-slider" class="split-slider" type="range" min="0" max="100" value="50" aria-label="Before and after split position" />
+              </div>
+
               <pre id="batch-log" class="code-box hidden"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- ------------------------- QUEUE & BATCHES ------------------------ -->
+        <section id="panel-queue" class="panel">
+          <div class="panel-heading">
+            <div>
+              <span class="eyebrow">Worker monitor</span>
+              <h2>Queue &amp; Batches</h2>
+              <p class="muted">Inspect active and recent async Page jobs and chapter batches.</p>
+            </div>
+            <div class="row-actions">
+              <label class="checkbox-field">
+                <input id="queue-auto-refresh" type="checkbox" checked />
+                <span>Auto-refresh</span>
+              </label>
+              <button type="button" id="refresh-queue-btn" class="btn-secondary">Refresh</button>
+            </div>
+          </div>
+
+          <div class="grid-two">
+            <div class="card stack">
+              <div class="card-header-row">
+                <h3>Async Page Jobs (<code>/v2/jobs</code>)</h3>
+              </div>
+              <table class="param-table">
+                <thead><tr><th>Job ID</th><th>Status</th><th>Result</th><th>Updated</th><th>Actions</th></tr></thead>
+                <tbody id="queue-jobs-body"></tbody>
+              </table>
+            </div>
+
+            <div class="card stack">
+              <div class="card-header-row">
+                <h3>Batch Chapters (<code>/v2/batches</code>)</h3>
+              </div>
+              <table class="param-table">
+                <thead><tr><th>Batch ID</th><th>Status</th><th>Progress</th><th>Updated</th><th>Actions</th></tr></thead>
+                <tbody id="queue-batches-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- --------------------------- WORKFLOWS ---------------------------- -->
+        <section id="panel-workflows" class="panel">
+          <div class="panel-heading">
+            <div>
+              <span class="eyebrow">Automated pipeline</span>
+              <h2>Workflows &amp; Script Runner</h2>
+              <p class="muted">Connect an image source (folder, URL list, or script hook) to the translation pipeline and route finished PNGs to a destination.</p>
+            </div>
+            <button type="button" id="wf-refresh-btn" class="btn-secondary">Refresh</button>
+          </div>
+
+          <div class="grid-two studio-grid">
+            <form id="wf-form" class="card stack">
+              <div class="card-header-row">
+                <h3 id="wf-form-title">Create workflow</h3>
+                <button type="button" id="wf-reset-btn" class="btn-secondary btn-sm">New</button>
+              </div>
+              <input id="wf-id" type="hidden" />
+
+              <div class="grid-form">
+                <label class="field">
+                  <span>Workflow name</span>
+                  <input id="wf-name" type="text" required placeholder="e.g. Chapter 42 Arabic" />
+                </label>
+                <label class="field">
+                  <span>Description <span class="muted">(optional)</span></span>
+                  <input id="wf-description" type="text" placeholder="Short note" />
+                </label>
+              </div>
+
+              <div class="wf-section">
+                <span class="eyebrow">1 · Input source</span>
+                <label class="field">
+                  <span>Source type</span>
+                  <select id="wf-source-type">
+                    <option value="local_dir">Local folder (under WORKFLOW_DATA_DIR)</option>
+                    <option value="url_list">Image URL list (HTTP/HTTPS)</option>
+                    <option value="command">Custom script / command hook</option>
+                  </select>
+                </label>
+
+                <label id="wf-src-local-wrap" class="field">
+                  <span>Source folder path <span class="muted">(relative to WORKFLOW_DATA_DIR)</span></span>
+                  <input id="wf-src-path" type="text" placeholder="inbox/chapter-1" />
+                </label>
+
+                <label id="wf-src-urls-wrap" class="field hidden">
+                  <span>Image URLs <span class="muted">(one per line)</span></span>
+                  <textarea id="wf-src-urls" rows="3" placeholder="https://example.com/page-01.png&#10;https://example.com/page-02.png"></textarea>
+                </label>
+
+                <div id="wf-src-cmd-wrap" class="stack hidden">
+                  <div id="wf-cmd-disabled-note" class="callout callout-warn hidden">
+                    <strong>Command hooks are disabled.</strong>
+                    <p>Set <code>WORKFLOW_ALLOW_COMMANDS=true</code> in <code>.env</code> and restart to allow custom scripts.</p>
+                  </div>
+                  <div class="grid-form">
+                    <label class="field">
+                      <span>Script / command <span class="muted">(stdout prints image paths or URLs)</span></span>
+                      <input id="wf-src-command" type="text" placeholder="python3 fetch_pages.py --chapter 42" />
+                    </label>
+                    <label class="field">
+                      <span>Timeout (seconds)</span>
+                      <input id="wf-src-timeout" type="number" min="1" max="300" value="30" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="wf-section">
+                <span class="eyebrow">2 · Pipeline settings</span>
+                <div class="grid-form">
+                  <label class="field">
+                    <span>Source language</span>
+                    <select id="wf-source-lang"></select>
+                  </label>
+                  <label class="field">
+                    <span>Target language</span>
+                    <select id="wf-target-lang"></select>
+                  </label>
+                  <label class="field">
+                    <span>Inpaint model</span>
+                    <select id="wf-inpaint-model"></select>
+                  </label>
+                  <label class="field">
+                    <span>Font family</span>
+                    <select id="wf-font-family"></select>
+                  </label>
+                </div>
+                <div class="grid-form">
+                  <label class="checkbox-field">
+                    <input id="wf-ocr-retry" type="checkbox" />
+                    <span>Enable OCR retry</span>
+                  </label>
+                  <label class="checkbox-field">
+                    <input id="wf-fail-fast" type="checkbox" />
+                    <span>Fail fast on first page error</span>
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Extra context</span>
+                  <input id="wf-extra-context" type="text" placeholder="Translator hint" />
+                </label>
+                <label class="field">
+                  <span>Glossary JSON <span class="muted">(optional)</span></span>
+                  <textarea id="wf-glossary" rows="2" placeholder='{"师兄": "Senior Brother"}'></textarea>
+                </label>
+              </div>
+
+              <div class="wf-section">
+                <span class="eyebrow">3 · Output destination (extensible)</span>
+                <label class="field">
+                  <span>Destination type</span>
+                  <select id="wf-dest-type">
+                    <option value="archive">Downloadable .zip / .cbz archive</option>
+                    <option value="local_dir">Output folder (under WORKFLOW_DATA_DIR)</option>
+                    <option value="webhook">Webhook HTTP POST (ready for external storage)</option>
+                  </select>
+                </label>
+
+                <label id="wf-dest-archive-wrap" class="field">
+                  <span>Archive format</span>
+                  <select id="wf-dest-format">
+                    <option value="zip">zip</option>
+                    <option value="cbz">cbz</option>
+                  </select>
+                </label>
+
+                <label id="wf-dest-local-wrap" class="field hidden">
+                  <span>Destination folder path</span>
+                  <input id="wf-dest-path" type="text" placeholder="output/chapter-1" />
+                </label>
+
+                <div id="wf-dest-webhook-wrap" class="stack hidden">
+                  <label class="field">
+                    <span>Webhook URL</span>
+                    <input id="wf-dest-url" type="url" placeholder="https://your-app.example/api/translated-pages" />
+                  </label>
+                  <label class="field">
+                    <span>Optional JSON headers</span>
+                    <textarea id="wf-dest-headers" rows="2" placeholder='{"X-Webhook-Secret": "..."}'></textarea>
+                  </label>
+                </div>
+              </div>
+
+              <div id="wf-error" class="error-box hidden"></div>
+              <button type="submit" class="btn-primary">Save workflow</button>
+            </form>
+
+            <div class="stack">
+              <div class="card stack">
+                <div class="card-header-row">
+                  <h3>Saved workflows</h3>
+                </div>
+                <div id="wf-saved-list" class="stack"></div>
+              </div>
+
+              <div class="card stack">
+                <div class="card-header-row">
+                  <h3>Active &amp; recent runs</h3>
+                </div>
+                <div id="wf-runs-list" class="stack"></div>
+              </div>
+
+              <div class="card stack">
+                <h3>Run monitor &amp; logs</h3>
+                <div id="wf-run-detail" class="stack"></div>
+              </div>
             </div>
           </div>
         </section>
@@ -380,16 +625,12 @@
           <div class="grid-two">
             <div class="card stack">
               <h3>1 · Server environment</h3>
-              <p class="muted small">Add both secrets to <code>.env</code>, then restart the server.</p>
+              <p class="muted small">Recommended settings for a 6 GiB RAM / 2 CPU server in <code>.env</code>.</p>
               <pre id="snippet-env" class="code-box"></pre>
               <div class="card-header-row">
                 <span class="muted small">CORS is currently:</span>
                 <span id="integration-cors" class="pill">—</span>
               </div>
-              <p class="muted small">
-                Browser-direct calls need <code>CORS_ALLOW_ORIGINS</code> to include your frontend origin.
-                Server-to-server calls do not need CORS.
-              </p>
             </div>
 
             <div class="card stack">
@@ -459,10 +700,6 @@
           <div class="doc-grid">
             <article class="card stack">
               <h3>Authentication</h3>
-              <p class="muted small">
-                Two credentials exist for two different jobs. The admin cookie is <code>HttpOnly</code>
-                and only used by this console.
-              </p>
               <table class="doc-table">
                 <thead><tr><th>Credential</th><th>Used by</th><th>Transport</th></tr></thead>
                 <tbody>
@@ -470,12 +707,10 @@
                   <tr><td><code>API_TOKEN</code></td><td>API clients &amp; frontend backend</td><td><code>Authorization: Bearer</code> or <code>X-API-Key</code></td></tr>
                 </tbody>
               </table>
-              <p class="muted small">If <code>ADMIN_PASSWORD</code> is unset, the console falls back to <code>API_TOKEN</code> for login. If both are unset, the console opens without a password (local development only).</p>
             </article>
 
             <article class="card stack">
               <h3>Response headers</h3>
-              <p class="muted small">Translation responses return PNG/archive bytes plus metadata headers.</p>
               <table class="doc-table">
                 <thead><tr><th>Header</th><th>Meaning</th></tr></thead>
                 <tbody>
@@ -487,34 +722,6 @@
                   <tr><td><code>X-Failed-Pages</code></td><td>Failed Pages in a batch archive.</td></tr>
                 </tbody>
               </table>
-            </article>
-
-            <article class="card stack">
-              <h3>Status codes</h3>
-              <table class="doc-table">
-                <thead><tr><th>Status</th><th>When</th></tr></thead>
-                <tbody>
-                  <tr><td><span class="code-badge ok">200</span></td><td>Translation or metadata succeeded.</td></tr>
-                  <tr><td><span class="code-badge info">202</span></td><td>Async job or batch accepted.</td></tr>
-                  <tr><td><span class="code-badge warn">400</span></td><td>Invalid upload, field, language, or archive.</td></tr>
-                  <tr><td><span class="code-badge warn">401</span></td><td>Missing or invalid API token / admin session.</td></tr>
-                  <tr><td><span class="code-badge warn">409</span></td><td>Job or batch result requested before completion.</td></tr>
-                  <tr><td><span class="code-badge warn">422</span></td><td>No Text blocks or malformed multipart request.</td></tr>
-                  <tr><td><span class="code-badge err">503</span></td><td>Provider unavailable or queue full.</td></tr>
-                  <tr><td><span class="code-badge err">504</span></td><td>Timeout or translation provider failure.</td></tr>
-                </tbody>
-              </table>
-            </article>
-
-            <article class="card stack">
-              <h3>Async lifecycle</h3>
-              <ol class="doc-steps">
-                <li><code>POST /v2/jobs</code> → <code>202</code> with <code>job_id</code></li>
-                <li><code>GET /v2/jobs/{id}</code> → poll until <code>completed</code></li>
-                <li><code>GET /v2/jobs/{id}/result</code> → download PNG</li>
-                <li><code>DELETE /v2/jobs/{id}</code> → clean up</li>
-              </ol>
-              <p class="muted small">Batches use the same lifecycle at <code>/v2/batches</code> and return a <code>.zip</code>/<code>.cbz</code> archive with <code>manifest.json</code>.</p>
             </article>
           </div>
 
@@ -535,18 +742,18 @@
             <div>
               <span class="eyebrow">System</span>
               <h2>Diagnostics</h2>
-              <p class="muted">Live health, runtime capabilities, and font auto-install status.</p>
+              <p class="muted">Live health, RAM/CPU tuning flags, workflow capabilities, and font cache status.</p>
             </div>
             <button type="button" id="refresh-diag-btn" class="btn-secondary">Refresh</button>
           </div>
 
           <div class="grid-two">
             <div class="card stack">
-              <div class="card-header-row">
-                <h3>Health &amp; capabilities</h3>
-                <button type="button" id="copy-diag-btn" class="btn-secondary btn-sm">Copy JSON</button>
-              </div>
-              <pre id="diag-json" class="code-box">Loading…</pre>
+              <h3>Runtime &amp; performance flags</h3>
+              <dl id="diag-runtime-list" class="kv-list"></dl>
+              <p class="muted small">
+                Edit <code>.env</code> and restart the server to change <code>KEEP_MODELS_LOADED</code> or <code>ORT_INTRA_OP_THREADS</code>.
+              </p>
             </div>
             <div class="card stack">
               <h3>Auto-installable fonts</h3>
@@ -557,6 +764,14 @@
               <div id="fonts-list" class="stack"></div>
             </div>
           </div>
+
+          <div class="card stack">
+            <div class="card-header-row">
+              <h3>Raw Health &amp; Capabilities JSON</h3>
+              <button type="button" id="copy-diag-btn" class="btn-secondary btn-sm">Copy JSON</button>
+            </div>
+            <pre id="diag-json" class="code-box">Loading…</pre>
+          </div>
         </section>
 
         <!-- --------------------------- SETTINGS ----------------------------- -->
@@ -565,7 +780,7 @@
             <div>
               <span class="eyebrow">Security</span>
               <h2>Auth &amp; Token</h2>
-              <p class="muted">Understand the two credentials, reveal the request token, and test it.</p>
+              <p class="muted">Manage the two credentials, reveal the request token, and verify it.</p>
             </div>
           </div>
 
@@ -578,10 +793,6 @@
                 <div><dt>Session lifetime</dt><dd id="session-ttl">—</dd></div>
                 <div><dt>Cookie</dt><dd><code>scanflow_admin_session</code> · HttpOnly · SameSite=Lax</dd></div>
               </dl>
-              <p class="muted small">
-                To change the password, edit <code>.env</code> and restart the server. Existing sessions
-                expire automatically.
-              </p>
             </div>
 
             <div class="card stack">
@@ -609,16 +820,6 @@
             </div>
             <div id="verify-token-result" class="banner hidden"></div>
           </div>
-
-          <div class="callout">
-            <strong>How the two passwords work together</strong>
-            <p>
-              Signing in with <code>ADMIN_PASSWORD</code> sets a signed cookie that unlocks the Studio and
-              its API requests. External clients never use that cookie; they send
-              <code>Authorization: Bearer &lt;API_TOKEN&gt;</code>. Rotate either secret independently by
-              editing <code>.env</code> and restarting.
-            </p>
-          </div>
         </section>
       </main>
     </div>
@@ -626,6 +827,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

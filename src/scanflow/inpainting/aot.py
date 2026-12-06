@@ -5,14 +5,14 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-import onnxruntime as ort
 from PIL import Image
 
 from scanflow import imkit as imk
 
 from ..utils.device import get_providers
 from ..utils.download import ModelDownloader, ModelID
-from ..utils.onnx import make_session
+from ..utils.inpainting import pad_img_to_modulo
+from ..utils.onnx import make_session, make_session_options
 from .base import InpaintModel
 from .schema import Config
 
@@ -21,26 +21,22 @@ logger = logging.getLogger(__name__)
 MODEL_FILENAME = "aot.onnx"
 
 
-def _make_aot_session_options() -> ort.SessionOptions:
-    opts = ort.SessionOptions()
-    opts.log_severity_level = 3
-    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    opts.intra_op_num_threads = 4
-    opts.inter_op_num_threads = 1
-    opts.enable_cpu_mem_arena = True
-    opts.enable_mem_pattern = True
-    return opts
+def _make_aot_session_options():
+    return make_session_options(log_severity_level=3, low_mem=False)
 
 
-def _resize_keep_aspect(img: np.ndarray, target_size: int) -> np.ndarray:
+def _resize_keep_aspect(
+    img: np.ndarray,
+    target_size: int,
+    mode: Image.Resampling = Image.Resampling.BILINEAR,
+) -> np.ndarray:
     max_dim = max(img.shape[:2])
     if max_dim <= 0:
         return img
     scale = target_size / float(max_dim)
     new_w = max(1, round(img.shape[1] * scale))
     new_h = max(1, round(img.shape[0] * scale))
-    return imk.resize(img, (new_w, new_h), mode=Image.Resampling.BILINEAR)
+    return imk.resize(img, (new_w, new_h), mode=mode)
 
 
 class AOT(InpaintModel):
@@ -97,8 +93,26 @@ class AOT(InpaintModel):
         working_image = image
         working_mask = mask_2d
         if max(working_image.shape[:2]) > self.max_size:
-            working_image = _resize_keep_aspect(working_image, self.max_size)
-            working_mask = _resize_keep_aspect(working_mask, self.max_size)
+            working_image = _resize_keep_aspect(
+                working_image, self.max_size, mode=Image.Resampling.BILINEAR
+            )
+            working_mask = _resize_keep_aspect(
+                working_mask, self.max_size, mode=Image.Resampling.NEAREST
+            )
+
+        work_h, work_w = working_image.shape[:2]
+        if (
+            work_h < (self.min_size or 0)
+            or work_w < (self.min_size or 0)
+            or work_h % self.pad_mod != 0
+            or work_w % self.pad_mod != 0
+        ):
+            working_image = pad_img_to_modulo(
+                working_image, mod=self.pad_mod, min_size=self.min_size
+            )
+            working_mask = self._ensure_2d_mask(
+                pad_img_to_modulo(working_mask, mod=self.pad_mod, min_size=self.min_size)
+            )
 
         img_np = (working_image.astype(np.float32) / 127.5) - 1.0
         mask_np = ((working_mask.astype(np.float32) / 255.0) >= 0.5).astype(np.float32)
@@ -113,6 +127,7 @@ class AOT(InpaintModel):
         out = self.session.run(None, ort_inputs)[0]
         img_inpainted = (out[0].transpose(1, 2, 0) + 1.0) * 127.5
         img_inpainted = np.clip(np.round(img_inpainted), 0, 255).astype(np.uint8)
+        img_inpainted = img_inpainted[:work_h, :work_w, :]
 
         if img_inpainted.shape[0] != im_h or img_inpainted.shape[1] != im_w:
             img_inpainted = imk.resize(

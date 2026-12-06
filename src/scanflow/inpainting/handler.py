@@ -17,6 +17,7 @@ from .boxes import merge_overlapping_padded_boxes
 from .lama import LaMa
 from .schema import Config, HDStrategy
 from ..utils.image_utils import (
+    _bubble_encloses_text_block,
     build_block_mask_data,
     build_bubble_clip_mask,
     clip_mask_components_to_bubble,
@@ -155,6 +156,7 @@ class InpaintingHandler:
         bounds: tuple[int, int, int, int],
         crop_mask: np.ndarray,
         residual_crop: np.ndarray,
+        image: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray] | tuple[None, None]:
         if getattr(block, "text_class", None) != "text_bubble":
             return None, None
@@ -168,6 +170,21 @@ class InpaintingHandler:
         h, w = crop_mask.shape[:2]
         x1, y1, _, _ = bounds
         background_region = crop_mask == 0
+
+        bubble_xyxy = getattr(block, "bubble_xyxy", None)
+        if bubble_xyxy is not None:
+            bubble_clip = build_bubble_clip_mask(
+                (h, w),
+                bounds,
+                bubble_xyxy,
+                inset=FAST_FILL_BUBBLE_INSET,
+                image=image,
+                seed_bbox=getattr(block, "xyxy", None),
+            )
+            if bubble_clip is not None:
+                clipped_bg = background_region & bubble_clip
+                if np.count_nonzero(clipped_bg) >= 32:
+                    background_region = clipped_bg
 
         text_bounds = getattr(block, "xyxy", None)
         if text_bounds is not None:
@@ -327,7 +344,7 @@ class InpaintingHandler:
         # Check if the selected color dominates the background region, ignoring dark outlines/borders for light bubbles
         selected_brightness = selected["brightness"]
         if selected_brightness >= 80.0:
-            pixel_brightness = 0.299 * pixels[:, 2] + 0.587 * pixels[:, 1] + 0.114 * pixels[:, 0]
+            pixel_brightness = 0.299 * pixels[:, 0] + 0.587 * pixels[:, 1] + 0.114 * pixels[:, 2]
             valid_pixels = pixels[pixel_brightness >= 50.0]
         else:
             valid_pixels = pixels
@@ -339,14 +356,14 @@ class InpaintingHandler:
         is_close = np.all(diff <= 15, axis=1)
         neighborhood_coverage = np.count_nonzero(is_close) / float(valid_pixels.shape[0])
 
-        if neighborhood_coverage < 0.55:
+        if neighborhood_coverage < 0.78:
             return None, f"selected-too-low-coverage:coverage={neighborhood_coverage:.3f}"
         if selected["count"] < 96 and selected["coverage"] < 0.03:
             return (
                 None,
                 f"selected-too-small:count={selected['count']},coverage={selected['coverage']:.3f}",
             )
-        if selected["spread"] > 48.0:
+        if selected["spread"] > 36.0:
             return None, f"selected-too-wide:spread={selected['spread']:.3f}"
 
         return selected["median"], (
@@ -368,14 +385,18 @@ class InpaintingHandler:
         residual_mask = mask.copy()
         cleaned_blocks = 0
 
+        page_area = float(image.shape[0] * image.shape[1]) if image.size > 0 else 1.0
         for idx, block in enumerate(blk_list):
             if getattr(block, "xyxy", None) is None or len(block.xyxy) < 4:
                 continue
-            if (
-                getattr(block, "text_class", None) != "text_bubble"
-                or getattr(block, "bubble_xyxy", None) is None
-            ):
+            bubble_xyxy = getattr(block, "bubble_xyxy", None)
+            if getattr(block, "text_class", None) != "text_bubble" or bubble_xyxy is None:
                 continue
+            if len(bubble_xyxy) >= 4:
+                bx1, by1, bx2, by2 = (float(v) for v in bubble_xyxy[:4])
+                bubble_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+                if bubble_area > 0.45 * page_area or not _bubble_encloses_text_block(block):
+                    continue
             bounds = self._get_fast_fill_bounds(block, image)
             if bounds is None:
                 continue
@@ -484,7 +505,7 @@ class InpaintingHandler:
         crop = cleaned_image[y1:y2, x1:x2]
         residual_crop = residual_mask[y1:y2, x1:x2]
         masked_region, background_region = self._get_fast_fill_regions(
-            block, bounds, crop_mask, residual_crop
+            block, bounds, crop_mask, residual_crop, image=cleaned_image
         )
         if masked_region is None or background_region is None:
             return False, "invalid-regions"
@@ -564,7 +585,7 @@ class InpaintingHandler:
         return np.isin(labels, overlap_labels)
 
     def _drop_tiny_residual_components(
-        self, mask: np.ndarray, max_component_area: int = 256
+        self, mask: np.ndarray, max_component_area: int = 12
     ) -> tuple[np.ndarray, int]:
         if mask is None or not np.any(mask):
             return mask, 0
@@ -701,11 +722,14 @@ class InpaintingHandler:
         session_overhead_penalty = (num_patches - 1) * 50000
         estimated_patch_cost = total_patch_pixels + session_overhead_penalty
 
-        # Choose full-image if the estimated patch cost exceeds the full-image cost
-        use_patches = estimated_patch_cost < full_pixels
+        # Choose full-image only when patches cover most of the page or cost exceeds full-image.
+        # On pages larger than 512px, strongly prefer patch-based execution so CPU/RAM stay bounded
+        # and native resolution is preserved.
         area_ratio = (sum((x2 - x1) * (y2 - y1) for x1, y1, x2, y2 in merged_boxes)) / (
             w_img * h_img
         )
+        scale_factor = 1.5 if max(h_img, w_img) > 512 else 1.0
+        use_patches = area_ratio < 0.55 and estimated_patch_cost < (full_pixels * scale_factor)
 
         if use_patches:
             logger.info(

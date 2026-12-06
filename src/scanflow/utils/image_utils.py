@@ -46,12 +46,12 @@ def build_bubble_clip_mask(
 
             bubble_crop = image[crop_y1:crop_y2, crop_x1:crop_x2]
 
-            # Convert to grayscale
+            # Convert RGB to grayscale
             if bubble_crop.ndim == 3:
                 gray = (
-                    0.299 * bubble_crop[..., 2]
+                    0.299 * bubble_crop[..., 0]
                     + 0.587 * bubble_crop[..., 1]
-                    + 0.114 * bubble_crop[..., 0]
+                    + 0.114 * bubble_crop[..., 2]
                 ).astype(np.uint8)
             else:
                 gray = bubble_crop.copy()
@@ -337,7 +337,17 @@ def _resolve_block_crop_bounds(
     ):
         return cx1, cy1, cx2, cy2
 
+    # Never expand a text crop to a huge panel-sized bubble box: only expand to
+    # bubble_xyxy when the bubble is plausibly sized relative to the text block
+    # (<= 4x text area and <= 45% of the page).
+    page_area = float(img.shape[0] * img.shape[1]) if img.size > 0 else 1.0
+    tx1, ty1, tx2, ty2 = (float(v) for v in blk.xyxy[:4])
     bx1, by1, bx2, by2 = [int(v) for v in bubble_xyxy[:4]]
+    text_area = max(1.0, (tx2 - tx1) * (ty2 - ty1))
+    bubble_area = max(0.0, float(bx2 - bx1) * float(by2 - by1))
+    if bubble_area > 0.45 * page_area or bubble_area > 4.0 * text_area:
+        return cx1, cy1, cx2, cy2
+
     bubble_margin = max(4, min(default_padding + 3, 12))
     bubble_inset_y = max(2, min(default_padding + 1, 8))
 
@@ -346,6 +356,73 @@ def _resolve_block_crop_bounds(
     cx2 = max(cx2, min(img.shape[1], bx2 + bubble_margin))
     cy2 = max(cy2, min(img.shape[0], by2 - bubble_inset_y))
     return cx1, cy1, cx2, cy2
+
+
+def _bubble_encloses_text_block(blk: TextBlock) -> bool:
+    """Return True when ``bubble_xyxy`` genuinely encloses ``blk.xyxy``.
+
+    Prevents tight misclassified boxes or overflowing text from having valid
+    glyph strokes clipped away by ``clip_mask_components_to_bubble``.
+    """
+    text_box = getattr(blk, "xyxy", None)
+    bubble_box = getattr(blk, "bubble_xyxy", None)
+    if text_box is None or bubble_box is None or len(text_box) < 4 or len(bubble_box) < 4:
+        return False
+
+    tx1, ty1, tx2, ty2 = (float(v) for v in text_box[:4])
+    bx1, by1, bx2, by2 = (float(v) for v in bubble_box[:4])
+    text_area = max(0.0, tx2 - tx1) * max(0.0, ty2 - ty1)
+    bubble_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    if text_area <= 0.0 or bubble_area < 1.35 * text_area:
+        return False
+
+    ix1, iy1 = max(tx1, bx1), max(ty1, by1)
+    ix2, iy2 = min(tx2, bx2), min(ty2, by2)
+    inter_area = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    return (inter_area / text_area) >= 0.80
+
+
+def _fallback_text_mask_in_crop(
+    crop: np.ndarray,
+    blk: TextBlock,
+    bounds: tuple[int, int, int, int],
+) -> np.ndarray | None:
+    """Fallback mask inside ``blk.xyxy`` using color distance from crop borders."""
+    if crop.size == 0 or crop.ndim < 2:
+        return None
+    cx1, cy1, cx2, cy2 = bounds
+    ch, cw = crop.shape[:2]
+    tx1, ty1, tx2, ty2 = (int(round(float(v))) for v in blk.xyxy[:4])
+    lx1 = max(0, tx1 - cx1)
+    ly1 = max(0, ty1 - cy1)
+    lx2 = min(cw, tx2 - cx1)
+    ly2 = min(ch, ty2 - cy1)
+    if lx2 <= lx1 or ly2 <= ly1:
+        return None
+
+    if crop.ndim == 3 and crop.shape[2] >= 3:
+        rgb = crop[..., :3].astype(np.float32)
+        border = np.concatenate(
+            [rgb[0, :], rgb[-1, :], rgb[1:-1, 0], rgb[1:-1, -1]], axis=0
+        )
+        bg = np.median(border, axis=0) if border.size > 0 else np.median(rgb.reshape(-1, 3), axis=0)
+        dist = np.sqrt(np.sum((rgb - bg) ** 2, axis=2))
+    else:
+        gray = crop.astype(np.float32)
+        border = np.concatenate([gray[0, :], gray[-1, :], gray[1:-1, 0], gray[1:-1, -1]])
+        bg = float(np.median(border)) if border.size > 0 else float(np.median(gray))
+        dist = np.abs(gray - bg)
+
+    roi = dist[ly1:ly2, lx1:lx2]
+    if roi.size == 0:
+        return None
+    thresh = max(35.0, float(np.percentile(roi, 78)))
+    fg = roi > thresh
+    if not np.any(fg) or np.mean(fg) > 0.65:
+        return None
+    out = np.zeros((ch, cw), dtype=np.uint8)
+    out[ly1:ly2, lx1:lx2] = np.where(fg, 255, 0).astype(np.uint8)
+    return out
 
 
 def build_block_mask_data(
@@ -365,6 +442,8 @@ def build_block_mask_data(
 
     crop_mask = detect_content_mask_in_bbox(crop)
     if crop_mask is None or not np.any(crop_mask):
+        crop_mask = _fallback_text_mask_in_crop(crop, blk, (cx1, cy1, cx2, cy2))
+    if crop_mask is None or not np.any(crop_mask):
         return None, None
 
     close_kernel = imk.get_structuring_element(imk.MORPH_RECT, (3, 3))
@@ -376,9 +455,9 @@ def build_block_mask_data(
     if (
         clip_to_bubble
         and getattr(blk, "text_class", None) == "text_bubble"
-        and getattr(blk, "bubble_xyxy", None) is not None
+        and _bubble_encloses_text_block(blk)
     ):
-        inset = max(1, kernel_size)
+        inset = max(1, min(3, kernel_size))
         dilated_crop_mask = clip_mask_components_to_bubble(
             crop_mask,
             (cx1, cy1, cx2, cy2),

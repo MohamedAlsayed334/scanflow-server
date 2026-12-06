@@ -334,6 +334,60 @@ def test_renderer_resources_are_closed_after_rendering(qt_app, monkeypatch) -> N
     assert created[0].was_closed is True
 
 
+def test_render_translation_works_across_worker_threads_with_main_qt_app(qt_app) -> None:
+    import threading
+
+    from scanflow.rendering.compositor import render_translation
+
+    page = np.full((120, 220, 3), 255, dtype=np.uint8)
+    block = _block(xyxy=(20, 20, 200, 90), translation="مرحبا بالعالم")
+    results = []
+    errors = []
+
+    def run_in_worker() -> None:
+        try:
+            rendered = render_translation(page, [block], target_lang="ar")
+            arr = np.asarray(Image.open(io.BytesIO(rendered.png_bytes)))
+            results.append((rendered.text_block_count, int(arr.min()), int(arr.max()), float(arr.mean())))
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            errors.append(exc)
+
+    for _ in range(3):
+        thread = threading.Thread(target=run_in_worker)
+        thread.start()
+        thread.join(timeout=15)
+        assert not thread.is_alive()
+
+    assert not errors
+    assert len(results) == 3
+    for count, px_min, px_max, px_mean in results:
+        assert count == 1
+        assert px_min < 120
+        assert px_max == 255
+        assert px_mean > 200.0
+
+
+def test_auto_text_color_uses_light_text_and_dark_outline_on_dark_bubbles(qt_app) -> None:
+    from scanflow.rendering.compositor import render_translation
+
+    # Dark bubble background (20, 20, 25) with detected white text color (255, 255, 255).
+    page = np.full((120, 200, 3), 20, dtype=np.uint8)
+    block = _block(
+        xyxy=(20, 20, 180, 100),
+        translation="HELLO",
+        font_color=(255, 255, 255),
+    )
+
+    result = render_translation(page, [block], target_lang="en", auto_text_color=True)
+    painted = np.asarray(Image.open(io.BytesIO(result.png_bytes)))
+
+    # Bright text pixels must appear near the vertical center (not stuck at the top edge).
+    bright = painted.mean(axis=2) > 200
+    assert bright.any()
+    ys, _xs = np.where(bright)
+    assert 35 <= float(ys.mean()) <= 85
+
+
 def _block(
     xyxy=(20, 20, 180, 80),
     translation="hello",

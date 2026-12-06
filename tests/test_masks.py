@@ -94,3 +94,35 @@ def test_padded_inpainting_boxes_merge_and_clamp_to_the_page() -> None:
     )
 
     assert merged == [(15, 15, 55, 55), (0, 85, 25, 100)]
+
+
+def test_detect_content_mask_keeps_glyph_touching_one_crop_border() -> None:
+    from scanflow.detection.utils.content import detect_content_mask_in_bbox
+
+    crop = np.full((32, 48, 3), 255, dtype=np.uint8)
+    # Glyph touching the left crop edge (x=0), should NOT be discarded.
+    crop[8:22, 0:8] = 0
+    # Full-width top border frame line, should be ignored.
+    crop[0:2, 0:48] = 0
+
+    mask = detect_content_mask_in_bbox(crop)
+
+    assert mask[14, 4] > 0
+    assert mask[0, 24] == 0
+
+
+def test_tight_misclassified_bubble_does_not_clip_text_mask() -> None:
+    page = np.full((120, 240, 3), 255, dtype=np.uint8)
+    # Text spans x=20..200, while misclassified bubble_xyxy is smaller than text_bbox.
+    page[40:70, 22:36] = 0
+    page[40:70, 180:196] = 0
+    block = make_block(
+        (20, 35, 200, 75),
+        text_class="text_bubble",
+        bubble_bbox=np.array([25, 38, 190, 72], dtype=np.int32),
+    )
+
+    mask = generate_mask(page, [block], default_padding=5)
+
+    assert mask[55, 28] > 0
+    assert mask[55, 188] > 0

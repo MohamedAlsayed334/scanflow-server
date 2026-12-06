@@ -11,7 +11,7 @@ from scanflow.utils.textblock import lists_to_blk_list
 from scanflow.utils.language_utils import is_no_space_lang, normalize_script
 from scanflow.utils.device import get_providers
 from scanflow.utils.download import ModelDownloader, ModelID
-from scanflow.utils.onnx import make_session
+from scanflow.utils.onnx import make_session, resolve_ort_intra_op_threads
 from .preprocessing import det_preprocess, crop_quad, rec_resize_norm
 from .postprocessing import DBPostProcessor, CTCLabelDecoder
 
@@ -38,7 +38,7 @@ def _make_ppocr_session_options(threads: int = 4):
     opts.log_severity_level = 3
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    opts.intra_op_num_threads = threads
+    opts.intra_op_num_threads = resolve_ort_intra_op_threads(threads if threads <= 2 else None)
     opts.inter_op_num_threads = 1
     opts.enable_cpu_mem_arena = True
     opts.enable_mem_pattern = True

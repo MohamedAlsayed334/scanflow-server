@@ -45,6 +45,7 @@ from .pipeline.translation_pipeline import (
 )
 from .rendering.fonts import list_font_presets
 from .translation import load_translator
+from .workflows import WorkflowDefinition, WorkflowManager, WorkflowRunRecord
 
 
 class HealthResponse(BaseModel):
@@ -139,6 +140,19 @@ class AdminTokenVerifyRequest(BaseModel):
     """Candidate API token submitted from the Admin Studio Settings panel."""
 
     token: str = ""
+
+
+class WorkflowUpsertRequest(BaseModel):
+    """Saved automated translation workflow definition."""
+
+    workflow_id: str | None = None
+    name: str
+    description: str = ""
+    source_type: str = "local_dir"
+    source_config: dict[str, object] = {}
+    destination_type: str = "archive"
+    destination_config: dict[str, object] = {}
+    pipeline_config: dict[str, object] = {}
 
 
 def _provider_is_configured(config: Config) -> bool:
@@ -297,6 +311,7 @@ def create_app(
     pipeline: TranslationPipeline | None = None,
     job_manager: JobManager | None = None,
     batch_manager: BatchManager | None = None,
+    workflow_manager: WorkflowManager | None = None,
 ) -> FastAPI:
     """Build the FastAPI application and its Page translation endpoints."""
     settings = config or Config.from_env()
@@ -313,6 +328,17 @@ def create_app(
         max_queued_batches=settings.max_queued_jobs,
         batch_ttl_seconds=settings.job_ttl_seconds,
         pipeline_lock=pipeline_lock,
+    )
+    active_workflows = workflow_manager or WorkflowManager(
+        active_pipeline,
+        data_dir=settings.workflow_data_dir,
+        max_upload_bytes=settings.max_upload_bytes,
+        max_batch_pages=settings.max_batch_pages,
+        allow_commands=settings.workflow_allow_commands,
+        max_queued_runs=settings.max_queued_jobs,
+        run_ttl_seconds=settings.job_ttl_seconds,
+        pipeline_lock=pipeline_lock,
+        validate_page_fn=_valid_page_upload,
     )
     bearer_scheme = HTTPBearer(auto_error=False)
     api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -443,6 +469,7 @@ def create_app(
     app.state.pipeline = active_pipeline
     app.state.job_manager = active_jobs
     app.state.batch_manager = active_batches
+    app.state.workflow_manager = active_workflows
 
     @app.post("/admin/login", include_in_schema=False)
     def admin_login(payload: AdminLoginRequest, request: Request) -> JSONResponse:
@@ -510,7 +537,9 @@ def create_app(
 
         @app.get("/", include_in_schema=False)
         @app.get("/admin", include_in_schema=False)
-        def admin_ui() -> FileResponse:
+        @app.get("/admin/{section}", include_in_schema=False)
+        def admin_ui(section: str | None = None) -> FileResponse:
+            _ = section
             return FileResponse(public_dir / "index.html")
 
     @app.get(
@@ -533,6 +562,11 @@ def create_app(
             "v2_source_languages": sorted(V2_SUPPORTED_SOURCE_LANGS),
             "v2_target_languages": sorted(V2_SUPPORTED_TARGET_LANGS),
             "auto_install_fonts": settings.auto_install_fonts,
+            "auto_text_color": settings.auto_text_color,
+            "keep_models_loaded": settings.keep_models_loaded,
+            "ort_intra_op_threads": settings.ort_intra_op_threads,
+            "workflow_data_dir": str(settings.workflow_data_dir),
+            "workflow_allow_commands": settings.workflow_allow_commands,
             "font_presets": list_font_presets(),
             "cors_allow_origins": list(settings.cors_allow_origins),
             "max_upload_bytes": settings.max_upload_bytes,
@@ -1010,6 +1044,166 @@ def create_app(
         if batch is None:
             raise HTTPException(status_code=404, detail="batch not found")
         return BatchDeleteResponse(batch_id=batch.batch_id, status=batch.status)
+
+    @app.get(
+        "/v2/jobs",
+        summary="List recent and active async Page translation jobs",
+    )
+    def list_jobs(_: None = Depends(_require_api_token)) -> dict[str, object]:
+        return {"jobs": [_job_status_response(job).model_dump() for job in active_jobs.list_jobs()]}
+
+    @app.get(
+        "/v2/batches",
+        summary="List recent and active batch translation jobs",
+    )
+    def list_batches(_: None = Depends(_require_api_token)) -> dict[str, object]:
+        return {
+            "batches": [
+                _batch_status_response(batch).model_dump()
+                for batch in active_batches.list_batches()
+            ]
+        }
+
+    def _workflow_dict(wf: WorkflowDefinition) -> dict[str, object]:
+        return {
+            "workflow_id": wf.workflow_id,
+            "name": wf.name,
+            "description": wf.description,
+            "source_type": wf.source_type,
+            "source_config": wf.source_config,
+            "destination_type": wf.destination_type,
+            "destination_config": wf.destination_config,
+            "pipeline_config": wf.pipeline_config,
+            "created_at": wf.created_at,
+            "updated_at": wf.updated_at,
+        }
+
+    def _workflow_run_dict(run: WorkflowRunRecord) -> dict[str, object]:
+        has_archive = (
+            run.destination_type == "archive"
+            and run.status in {"completed", "partial_failure"}
+            and run.completed_pages > 0
+        )
+        return {
+            "run_id": run.run_id,
+            "workflow_id": run.workflow_id,
+            "workflow_name": run.workflow_name,
+            "status": run.status,
+            "total_pages": run.total_pages,
+            "completed_pages": run.completed_pages,
+            "failed_pages": run.failed_pages,
+            "destination_type": run.destination_type,
+            "archive_format": run.archive_format,
+            "created_at": run.created_at,
+            "updated_at": run.updated_at,
+            "error": run.error,
+            "logs": run.logs,
+            "pages": [
+                {
+                    "filename": page.filename,
+                    "source": page.source,
+                    "status": page.status,
+                    "detected_source_lang": page.detected_source_lang,
+                    "text_block_count": page.text_block_count,
+                    "destination_ref": page.destination_ref,
+                    "error": page.error,
+                }
+                for page in run.pages
+            ],
+            "result_url": f"/v2/workflows/runs/{run.run_id}/result" if has_archive else None,
+        }
+
+    @app.get("/v2/workflows/capabilities", summary="List supported workflow sources and destinations")
+    def workflow_capabilities(_: None = Depends(_require_api_token)) -> dict[str, object]:
+        return active_workflows.capabilities()
+
+    @app.get("/v2/workflows", summary="List saved workflows and recent runs")
+    def list_workflows(_: None = Depends(_require_api_token)) -> dict[str, object]:
+        return {
+            "workflows": [_workflow_dict(wf) for wf in active_workflows.list_workflows()],
+            "runs": [_workflow_run_dict(run) for run in active_workflows.list_runs()],
+        }
+
+    @app.post("/v2/workflows", status_code=201, summary="Create or update a workflow definition")
+    def save_workflow(
+        payload: WorkflowUpsertRequest,
+        _: None = Depends(_require_api_token),
+    ) -> dict[str, object]:
+        try:
+            wf = active_workflows.upsert_workflow(
+                payload.model_dump(),
+                workflow_id=payload.workflow_id,
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _workflow_dict(wf)
+
+    @app.delete("/v2/workflows/{workflow_id}", summary="Delete a saved workflow")
+    def delete_workflow(
+        workflow_id: str, _: None = Depends(_require_api_token)
+    ) -> dict[str, object]:
+        if not active_workflows.delete_workflow(workflow_id):
+            raise HTTPException(status_code=404, detail="workflow not found")
+        return {"workflow_id": workflow_id, "deleted": True}
+
+    @app.post("/v2/workflows/{workflow_id}/run", status_code=202, summary="Run a saved workflow")
+    def run_workflow(
+        workflow_id: str, _: None = Depends(_require_api_token)
+    ) -> dict[str, object]:
+        try:
+            run = active_workflows.submit_run(workflow_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="workflow not found") from exc
+        except JobQueueFullError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return _workflow_run_dict(run)
+
+    @app.get("/v2/workflows/runs/{run_id}", summary="Get workflow run status, pages, and logs")
+    def get_workflow_run(
+        run_id: str, _: None = Depends(_require_api_token)
+    ) -> dict[str, object]:
+        run = active_workflows.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="workflow run not found")
+        return _workflow_run_dict(run)
+
+    @app.get(
+        "/v2/workflows/runs/{run_id}/result",
+        response_class=Response,
+        summary="Download archive produced by a workflow run",
+    )
+    def get_workflow_run_result(
+        run_id: str, _: None = Depends(_require_api_token)
+    ) -> Response:
+        run = active_workflows.get_run(run_id, include_bytes=True)
+        if run is None:
+            raise HTTPException(status_code=404, detail="workflow run not found")
+        if run.status in {"queued", "running", "cancelled"}:
+            raise HTTPException(status_code=409, detail=f"workflow run is {run.status}")
+        if run.archive_bytes is None:
+            raise HTTPException(
+                status_code=404,
+                detail="no downloadable archive for this workflow run",
+            )
+        ext = run.archive_format or "zip"
+        return Response(
+            content=run.archive_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="workflow-{run.run_id[:8]}.{ext}"',
+                "X-Completed-Pages": str(run.completed_pages),
+                "X-Failed-Pages": str(run.failed_pages),
+            },
+        )
+
+    @app.delete("/v2/workflows/runs/{run_id}", summary="Cancel or remove a workflow run")
+    def delete_workflow_run(
+        run_id: str, _: None = Depends(_require_api_token)
+    ) -> dict[str, object]:
+        run = active_workflows.cancel_or_delete_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="workflow run not found")
+        return _workflow_run_dict(run)
 
     return app
 

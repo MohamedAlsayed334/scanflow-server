@@ -90,6 +90,11 @@ class Config:
     ocr_min_confidence: float = 0.5
     inpaint_model: str = "aot"
     auto_install_fonts: bool = True
+    auto_text_color: bool = True
+    keep_models_loaded: bool = False
+    ort_intra_op_threads: int = 0
+    workflow_data_dir: Path = Path("./data/workflows")
+    workflow_allow_commands: bool = False
     cors_allow_origins: tuple[str, ...] = ("*",)
 
     @classmethod
@@ -121,5 +126,10 @@ class Config:
             ocr_min_confidence=_float_env("OCR_MIN_CONFIDENCE", 0.5),
             inpaint_model=inpaint_model,
             auto_install_fonts=_bool_env("AUTO_INSTALL_FONTS", True),
+            auto_text_color=_bool_env("AUTO_TEXT_COLOR", True),
+            keep_models_loaded=_bool_env("KEEP_MODELS_LOADED", False),
+            ort_intra_op_threads=_int_env("ORT_INTRA_OP_THREADS", 0),
+            workflow_data_dir=Path(os.environ.get("WORKFLOW_DATA_DIR", "./data/workflows")),
+            workflow_allow_commands=_bool_env("WORKFLOW_ALLOW_COMMANDS", False),
             cors_allow_origins=_csv_env("CORS_ALLOW_ORIGINS", ("*",)),
         )

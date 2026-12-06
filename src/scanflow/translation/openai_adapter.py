@@ -70,8 +70,10 @@ class OpenAICompatibleTranslator:
             return []
 
         lines = [
-            "You translate comic and manga text. Return only a JSON array of strings, "
-            "one translation per input line, in the same order."
+            "You translate comic, manga, and manhua speech-bubble text. Return ONLY a valid "
+            "JSON array of strings, with exactly one translation per input string in the same order.",
+            "Keep translations natural, idiomatic, and concise enough to fit inside speech bubbles; "
+            "preserve tone, sound-effect style, and punctuation without adding notes or explanations.",
         ]
         if source_lang:
             lines.append(f"The source language is {source_lang}.")

@@ -160,3 +160,60 @@ def test_stage_does_not_load_lama_without_renderable_text_blocks() -> None:
     cleaned = erase_original_text(page, blocks, session_factory=fail_if_called)
 
     np.testing.assert_array_equal(cleaned, page)
+
+
+def test_aot_forward_pads_non_modulo_8_after_max_size_resize() -> None:
+    from scanflow.inpainting.aot import AOT
+    from scanflow.inpainting.schema import Config as InpaintConfig
+
+    seen_shapes: list[tuple[int, ...]] = []
+
+    class ShapeCheckingSession:
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name="image"), SimpleNamespace(name="mask")]
+
+        def run(self, _outputs: Any, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+            img = feeds["image"]
+            seen_shapes.append(tuple(img.shape))
+            assert img.shape[2] % 8 == 0
+            assert img.shape[3] % 8 == 0
+            return [img.copy()]
+
+    aot = AOT("cpu", session=ShapeCheckingSession())
+    # 1600x1136 resizes to 1024x727 (727 is not divisible by 8).
+    page = np.full((1600, 1136, 3), 240, dtype=np.uint8)
+    mask = np.zeros((1600, 1136), dtype=np.uint8)
+    mask[200:300, 200:320] = 255
+
+    out = aot.forward(page, mask, InpaintConfig())
+
+    assert seen_shapes == [(1, 3, 1024, 728)]
+    assert out.shape == (1600, 1136, 3)
+
+
+def test_inpainting_handler_preserves_small_stroke_residuals_and_skips_striped_fast_fill() -> None:
+    from scanflow.inpainting.handler import InpaintingHandler
+
+    handler = InpaintingHandler(model_name="aot")
+    mask = np.zeros((100, 100), dtype=np.uint8)
+    # 8x8 = 64 px leftover glyph stroke: must NOT be dropped (was <= 256).
+    mask[20:28, 20:28] = 255
+    # 2x2 = 4 px tiny dust speck: may be pruned.
+    mask[80:82, 80:82] = 255
+
+    pruned, dropped = handler._drop_tiny_residual_components(mask)
+
+    assert np.all(pruned[20:28, 20:28] == 255)
+    assert not np.any(pruned[80:82, 80:82])
+    assert dropped == 4
+
+    # Striped background should fail uniform fast-fill color estimation.
+    crop = np.full((80, 120, 3), 240, dtype=np.uint8)
+    for y in range(0, 80, 8):
+        crop[y : y + 4, :] = (120, 150, 190)
+    masked = np.zeros((80, 120), dtype=bool)
+    masked[30:50, 40:80] = True
+    bg = ~masked
+    color, reason = handler._estimate_fast_fill_color(crop, masked, bg)
+    assert color is None
+    assert "coverage" in reason or "spread" in reason

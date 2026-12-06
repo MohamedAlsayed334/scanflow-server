@@ -8,6 +8,7 @@ import onnxruntime as ort
 from PIL import Image
 
 from scanflow.utils.download import ModelDownloader, ModelID
+from scanflow.utils.onnx import resolve_ort_intra_op_threads
 from scanflow.utils.textblock import TextBlock
 from .heuristic_lines.core import _detect_lines_and_direction_in_crop
 from .heuristic_lines.geometry import _line_axis_box
@@ -110,7 +111,7 @@ def _dominant_script(scores: np.ndarray, labels: list[str]) -> str:
 def _make_session_options():
     so = ort.SessionOptions()
     so.log_severity_level = 3
-    so.intra_op_num_threads = 4
+    so.intra_op_num_threads = resolve_ort_intra_op_threads()
     so.inter_op_num_threads = 1
     so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL

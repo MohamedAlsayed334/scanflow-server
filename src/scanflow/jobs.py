@@ -180,6 +180,18 @@ class JobManager:
             job = self._jobs.get(job_id)
             return replace(job) if job is not None else None
 
+    def list_jobs(self) -> list[JobRecord]:
+        """Return snapshots of all unexpired jobs ordered newest-first."""
+        now_mono = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now_mono)
+            jobs = sorted(
+                self._jobs.values(),
+                key=lambda item: item.created_monotonic,
+                reverse=True,
+            )
+            return [replace(job, png_bytes=None) for job in jobs]
+
     def cancel_or_delete(self, job_id: str) -> JobRecord | None:
         """Cancel a queued/running job or remove a finished job record."""
         now_mono = time.monotonic()
