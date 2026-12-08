@@ -13,5 +13,6 @@ data/
 !.env.example
 build/
 dist/
+!web/dist/
 *.egg-info/
 opencode.json

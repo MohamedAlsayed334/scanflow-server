@@ -185,25 +185,37 @@ class Storage:
             row = self._conn.execute("SELECT 1 FROM api_tokens LIMIT 1").fetchone()
             return row is not None
 
-    def verify_api_token(self, candidate: str) -> bool:
+    def is_api_token_valid(self, candidate: str) -> bool:
         if not candidate:
             return False
         candidate_hash = _hash_token(candidate)
         with self._lock:
             rows = self._conn.execute("SELECT id, token_hash FROM api_tokens").fetchall()
-            matched_id: str | None = None
             for row in rows:
                 if hmac.compare_digest(candidate_hash, row["token_hash"]):
-                    matched_id = row["id"]
-                    break
-            if matched_id is None:
-                return False
-            self._conn.execute(
-                "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
-                (utc_now_iso(), matched_id),
-            )
-            self._conn.commit()
-            return True
+                    return True
+            return False
+
+    def touch_api_token(self, candidate: str) -> None:
+        if not candidate:
+            return
+        candidate_hash = _hash_token(candidate)
+        with self._lock:
+            rows = self._conn.execute("SELECT id, token_hash FROM api_tokens").fetchall()
+            for row in rows:
+                if hmac.compare_digest(candidate_hash, row["token_hash"]):
+                    self._conn.execute(
+                        "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
+                        (utc_now_iso(), row["id"]),
+                    )
+                    self._conn.commit()
+                    return
+
+    def verify_api_token(self, candidate: str) -> bool:
+        if not self.is_api_token_valid(candidate):
+            return False
+        self.touch_api_token(candidate)
+        return True
 
     def delete_api_token(self, token_id: str) -> bool:
         with self._lock:

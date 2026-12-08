@@ -210,12 +210,18 @@ def test_admin_ui_info_auth_cors_and_model_font_selection() -> None:
     app = create_app(config, pipeline=TranslationPipeline(config, stages=stages))
 
     with TestClient(app) as client:
-        # Public HTML admin UI + static assets
+        # Public admin UI + SPA routes
         home = client.get("/")
         assert home.status_code == 200
-        assert "scanflow-server" in home.text
-        assert client.get("/admin").status_code == 200
-        assert client.get("/static/app.js").status_code == 200
+        assert '<div id="root">' in home.text
+        for route in ("/admin", "/admin/studio"):
+            r = client.get(route)
+            assert r.status_code == 200
+            assert '<div id="root">' in r.text
+        # /admin/settings is both an API endpoint and SPA route; browser nav gets SPA.
+        spa = client.get("/admin/settings", headers={"Accept": "text/html"})
+        assert spa.status_code == 200
+        assert '<div id="root">' in spa.text
 
         # Capabilities endpoint + CORS
         info = client.get("/v2/info", headers={"Origin": "https://manhua.example"})

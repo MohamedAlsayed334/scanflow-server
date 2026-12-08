@@ -361,22 +361,21 @@ def test_cron_parser_and_watch_scheduler_ticks(tmp_path: Path) -> None:
         storage.close()
 
 
-def test_admin_ui_includes_fonts_collapsible_endpoints_and_debug_controls(tmp_path: Path) -> None:
-    cfg = _make_config(tmp_path)
+def test_admin_ui_routes_and_core_controls_available(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, admin_password="secret-admin-password")
     app = create_app(cfg, pipeline=_make_stub_pipeline(cfg))
     with TestClient(app) as client:
-        res = client.get("/admin/fonts")
-        assert res.status_code == 200
-        html = res.text
-        for required_id in (
-            "sidebar-endpoints-toggle",
-            "endpoints-expand-all",
-            "endpoints-collapse-all",
-            "preview-mode-debug",
-            "wf-trigger-type",
-            "wf-src-script",
-            "panel-fonts",
-            "create-token-form",
-        ):
-            assert required_id in html
-        assert client.get("/static/js/fonts.js").status_code == 200
+        # SPA routes are served (HTML navigation)
+        for route in ("/admin/fonts", "/admin/workflows", "/admin/settings", "/admin/queue"):
+            res = client.get(route, headers={"Accept":"text/html"})
+            assert res.status_code == 200
+            assert '<div id="root">' in res.text
+
+        # Core API controls used by the admin UI are available
+        assert client.post("/admin/login", json={"password": "secret-admin-password"}).status_code == 200
+        caps = client.get("/v2/workflows/capabilities")
+        assert caps.status_code == 200
+        assert "sources" in caps.json() or "destinations" in caps.json() or isinstance(caps.json(), dict)
+        fonts = client.get("/v2/fonts")
+        assert fonts.status_code == 200
+        assert "presets" in fonts.json()

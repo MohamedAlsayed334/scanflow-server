@@ -148,14 +148,20 @@ def test_info_reports_the_two_auth_layers_separately() -> None:
         assert info["admin_login_mode"] == "admin_password"
 
 
-def test_admin_ui_ships_the_sidebar_shell_and_separate_login_field() -> None:
+def test_admin_ui_ships_the_admin_console() -> None:
     app = _make_app(api_token="api-secret", admin_password="admin-secret")
 
     with TestClient(app) as client:
         home = client.get("/admin")
         assert home.status_code == 200
-        assert 'id="login-password"' in home.text
-        assert 'data-panel="endpoints"' in home.text
-        assert 'data-panel="settings"' in home.text
-        assert "/static/styles.css" in home.text
-        assert client.get("/static/app.js").status_code == 200
+        # SPA shell served
+        assert '<div id="root">' in home.text
+        assert '/static/' in home.text
+        # section routes also serve the SPA (HTML navigation)
+        for route in ("/admin/studio", "/admin/workflows"):
+            r = client.get(route)
+            assert r.status_code == 200
+            assert '<div id="root">' in r.text
+        settings_page = client.get("/admin/settings", headers={"Accept":"text/html"})
+        assert settings_page.status_code == 200
+        assert '<div id="root">' in settings_page.text

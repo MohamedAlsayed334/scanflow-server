@@ -29,7 +29,7 @@ RUN python -m pip install --no-cache-dir uv
 WORKDIR /app
 COPY .python-version pyproject.toml uv.lock ./
 COPY src ./src
-COPY public ./public
+COPY web/dist ./web/dist
 RUN uv sync --frozen --no-dev
 
 # Models are downloaded lazily into MODEL_DIR on first use, one stage at a time.

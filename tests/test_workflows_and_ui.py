@@ -204,7 +204,7 @@ def test_workflow_url_list_source_and_webhook_destination(tmp_path: Path) -> Non
         assert posted[0][0] == "https://sink.example/upload"
 
 
-def test_queue_list_and_modular_admin_ui_routes(tmp_path: Path) -> None:
+def test_queue_list_and_admin_ui_routes(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path)
     app = create_app(cfg, pipeline=_make_stub_pipeline(cfg))
 
@@ -215,17 +215,4 @@ def test_queue_list_and_modular_admin_ui_routes(tmp_path: Path) -> None:
         for route in ("/admin", "/admin/studio", "/admin/workflows", "/admin/queue"):
             res = client.get(route)
             assert res.status_code == 200
-            assert "/static/app.js" in res.text
-
-        for asset in (
-            "/static/app.js",
-            "/static/js/core.js",
-            "/static/js/studio.js",
-            "/static/js/queue.js",
-            "/static/js/workflows.js",
-            "/static/js/endpoints.js",
-            "/static/js/diagnostics.js",
-            "/static/js/integration.js",
-            "/static/js/settings.js",
-        ):
-            assert client.get(asset).status_code == 200
+            assert '<div id="root">' in res.text
