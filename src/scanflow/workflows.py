@@ -99,6 +99,11 @@ TRIGGER_CAPABILITIES: list[dict[str, Any]] = [
 ]
 
 
+_CONTEXT_HINT_NAMES = ("agent.md", "agents.md", "context.md", "hints.md", "translation.md", "readme.md")
+_CONTEXT_GLOSSARY_NAMES = ("glossary.json", "terms.json")
+_MAX_CONTEXT_FILE_BYTES = 256 * 1024
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -374,6 +379,21 @@ def validate_workflow_payload(
     ):
         raise ValueError("glossary must be an object mapping strings to strings")
 
+    # B-read context injection: optional explicit files (under data dir) and auto-detect from source folder.
+    raw_ctx = pipe.get("context_files")
+    ctx_files: list[str] = []
+    if isinstance(raw_ctx, str):
+        raw_ctx = [s.strip() for s in raw_ctx.splitlines() if s.strip()]
+    if raw_ctx is not None:
+        if not isinstance(raw_ctx, list):
+            raise ValueError("pipeline_config.context_files must be a list of paths")
+        for item in raw_ctx:
+            p = str(item or "").strip()
+            if not p:
+                continue
+            resolve_safe_workflow_path(p, data_dir, create=False)
+            ctx_files.append(p)
+
     normalized_pipe = {
         "target_lang": target_lang,
         "source_lang": source_lang,
@@ -383,6 +403,8 @@ def validate_workflow_payload(
         "extra_context": str(pipe.get("extra_context") or "").strip() or None,
         "glossary": glossary,
         "fail_fast": bool(pipe.get("fail_fast", False)),
+        "context_files": ctx_files,
+        "auto_context": bool(pipe.get("auto_context", True)),
     }
 
     return {
@@ -905,6 +927,80 @@ class WorkflowManager:
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
 
+    def _resolve_context(self, wf: WorkflowDefinition) -> tuple[str | None, dict[str, str] | None, list[str]]:
+        """Resolve read-only context hints/glossary for a workflow run (B-read)."""
+        pipe = wf.pipeline_config or {}
+        base_extra = str(pipe.get("extra_context") or "").strip() or None
+        glossary: dict[str, str] = dict(pipe.get("glossary") or {})
+
+        candidates: list[Path] = []
+        seen: set[str] = set()
+
+        def add(path: Path) -> None:
+            key = str(path.resolve()) if path.exists() else str(path)
+            if key in seen:
+                return
+            seen.add(key)
+            candidates.append(path)
+
+        # Explicit context files (relative to workflow data dir).
+        for raw in (pipe.get("context_files") or []):
+            try:
+                add(resolve_safe_workflow_path(str(raw), self._data_dir, create=False))
+            except Exception:
+                continue
+
+        # Auto-detect from local source folder.
+        if pipe.get("auto_context", True) and wf.source_type == "local_dir":
+            folder = resolve_safe_workflow_path(
+                str((wf.source_config or {}).get("path") or ""), self._data_dir, create=False
+            )
+            if folder.is_dir():
+                by_lower = {p.name.lower(): p for p in folder.iterdir() if p.is_file()}
+                for name in (*_CONTEXT_HINT_NAMES, *_CONTEXT_GLOSSARY_NAMES):
+                    p = by_lower.get(name)
+                    if p is not None:
+                        add(p)
+
+        parts: list[str] = []
+        logs: list[str] = []
+        if base_extra:
+            parts.append(base_extra)
+        for path in candidates:
+            if not path.is_file():
+                logs.append(f"context: skipped missing file {path.name}")
+                continue
+            try:
+                size = path.stat().st_size
+                if size > _MAX_CONTEXT_FILE_BYTES:
+                    logs.append(f"context: skipped {path.name} (too large: {size} bytes)")
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace").strip()
+            except Exception as exc:
+                logs.append(f"context: could not read {path.name}: {exc}")
+                continue
+            if not text:
+                continue
+            if path.suffix.lower() == ".json" and path.name.lower() in _CONTEXT_GLOSSARY_NAMES:
+                try:
+                    data = json.loads(text)
+                    if isinstance(data, dict):
+                        added = 0
+                        for k, v in data.items():
+                            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+                                glossary.setdefault(k.strip(), v.strip())
+                                added += 1
+                        logs.append(f"context: loaded glossary {path.name} ({added} terms)")
+                        continue
+                except Exception:
+                    # fall through to treat as plain text hint
+                    pass
+            parts.append(f"## Context file: {path.name}\n{text}")
+            logs.append(f"context: loaded hints {path.name}")
+
+        extra = "\n\n".join(p for p in parts if p).strip() or None
+        return extra, (glossary or None), logs
+
     def _collect_inputs(
         self,
         wf: WorkflowDefinition,
@@ -1077,7 +1173,19 @@ class WorkflowManager:
             self._log(run_id, f"Script stdout: {script_stdout[:300]}")
         self._log(run_id, f"Discovered {len(inputs)} input page(s)")
 
-        pipe_cfg = wf.pipeline_config
+        pipe_cfg = dict(wf.pipeline_config)
+        # B-read context injection (read-only hints/glossary).
+        try:
+            ctx_extra, ctx_glossary, ctx_logs = self._resolve_context(wf)
+            for msg in ctx_logs:
+                self._log(run_id, msg)
+            if ctx_extra:
+                pipe_cfg["extra_context"] = ctx_extra
+            if ctx_glossary:
+                pipe_cfg["glossary"] = ctx_glossary
+        except Exception as exc:
+            self._log(run_id, f"context: resolution failed ({exc}); continuing with configured context")
+
         fail_fast = bool(pipe_cfg.get("fail_fast", False))
         archive_entries: list[tuple[str, bytes]] = []
         manifest_pages: list[dict[str, Any]] = []

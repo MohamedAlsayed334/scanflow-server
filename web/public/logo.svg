@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Scanflow logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F8CFF"/>
+      <stop offset="100%" stop-color="#7C5CFF"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#DDEBFF" stop-opacity="0.95"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="1.2" stdDeviation="1.2" flood-color="#0B1B3A" flood-opacity="0.25"/>
+    </filter>
+  </defs>
+  <!-- rounded square mark -->
+  <rect x="6" y="6" width="52" height="52" rx="16" fill="url(#bg)"/>
+  <rect x="6.5" y="6.5" width="51" height="51" rx="15.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.18"/>
+  <!-- page -->
+  <g filter="url(#shadow)">
+    <path d="M22 18.5h14.5l7 7V45c0 1.93-1.57 3.5-3.5 3.5H22c-1.93 0-3.5-1.57-3.5-3.5V22c0-1.93 1.57-3.5 3.5-3.5z" fill="url(#page)"/>
+    <path d="M36.5 18.5V24c0 .83.67 1.5 1.5 1.5h5.5" fill="#C9D9FF"/>
+  </g>
+  <!-- source text lines -->
+  <rect x="23.5" y="29" width="10" height="2.2" rx="1.1" fill="#7A93C9"/>
+  <rect x="23.5" y="33.5" width="7.5" height="2.2" rx="1.1" fill="#A0B4DC"/>
+  <!-- translation bubble / target -->
+  <g>
+    <path d="M34 35.5h11.5c1.66 0 3 1.34 3 3v4.2c0 1.66-1.34 3-3 3h-6.2l-3.4 3.1c-.5.45-1.3.1-1.3-.57V45.7H34c-1.66 0-3-1.34-3-3v-4.2c0-1.66 1.34-3 3-3z" fill="#FFFFFF" fill-opacity="0.96"/>
+    <path d="M34 35.5h11.5c1.66 0 3 1.34 3 3v4.2c0 1.66-1.34 3-3 3h-6.2l-3.4 3.1c-.5.45-1.3.1-1.3-.57V45.7H34c-1.66 0-3-1.34-3-3v-4.2c0-1.66 1.34-3 3-3z" fill="none" stroke="#BFD3FF" stroke-width="0.8"/>
+    <!-- A -> 文 hint -->
+    <text x="35.2" y="43.1" font-family="Inter, Arial, Helvetica, sans-serif" font-size="6.2" font-weight="700" fill="#3D6FE8">A</text>
+    <path d="M40.2 41.1h2.8m-1.4-1.3 1.4 1.3-1.4 1.3" stroke="#7C5CFF" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="43.8" y="43.2" font-family="Noto Sans, Arial, sans-serif" font-size="5.8" font-weight="700" fill="#5A54E8">あ</text>
+  </g>
+  <!-- sparkle -->
+  <path d="M47.5 20.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="#FFFFFF" fill-opacity="0.95"/>
+</svg>
